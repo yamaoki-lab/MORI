@@ -21,7 +21,57 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// VideoFrame は, カメラ 1 本の映像の 1 フレーム (H.264 のアクセスユニット 1 つ).
+// VideoCodec は, カメラの映像の形式と, VideoFrame の data でのバイト列の並べ方.
+type VideoCodec int32
+
+const (
+	// VIDEO_CODEC_UNSPECIFIED は, 形式が設定されていないことを表す. dwr はこの値を送らない.
+	VideoCodec_VIDEO_CODEC_UNSPECIFIED VideoCodec = 0
+	// VIDEO_CODEC_H264 は, H.264 の Annex-B 形式 (各 NAL ユニットの前に開始コードを置く形式).
+	// 解像度や codec profile のような細かい設定は, has_parameter_sets が true のフレームの SPS にある.
+	VideoCodec_VIDEO_CODEC_H264 VideoCodec = 1
+)
+
+// Enum value maps for VideoCodec.
+var (
+	VideoCodec_name = map[int32]string{
+		0: "VIDEO_CODEC_UNSPECIFIED",
+		1: "VIDEO_CODEC_H264",
+	}
+	VideoCodec_value = map[string]int32{
+		"VIDEO_CODEC_UNSPECIFIED": 0,
+		"VIDEO_CODEC_H264":        1,
+	}
+)
+
+func (x VideoCodec) Enum() *VideoCodec {
+	p := new(VideoCodec)
+	*p = x
+	return p
+}
+
+func (x VideoCodec) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (VideoCodec) Descriptor() protoreflect.EnumDescriptor {
+	return file_dwr_drone_v1alpha1_video_frame_proto_enumTypes[0].Descriptor()
+}
+
+func (VideoCodec) Type() protoreflect.EnumType {
+	return &file_dwr_drone_v1alpha1_video_frame_proto_enumTypes[0]
+}
+
+func (x VideoCodec) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use VideoCodec.Descriptor instead.
+func (VideoCodec) EnumDescriptor() ([]byte, []int) {
+	return file_dwr_drone_v1alpha1_video_frame_proto_rawDescGZIP(), []int{0}
+}
+
+// VideoFrame は, カメラ 1 本の映像の 1 フレーム (アクセスユニット 1 つ). dwr は復号せず, 届いたバイト列を持つ.
 // HTTP のフレーム配信に使う. 録画には使わない. 録画では, 映像を動画ファイルに書き, MCAP にはフレーム番号や時刻だけを残す.
 // 配信では, 1 フレームを 1 メッセージとし, その前にメッセージの長さを 4 バイトのビッグエンディアンで置く.
 type VideoFrame struct {
@@ -32,13 +82,13 @@ type VideoFrame struct {
 	// receive_mono_ns は, dwr がこのフレームを受け取り終えた時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
 	// 人間が読む日時へは, 録画やセッションの開始時に記録した (単調時計, 壁時計) の組から換算する.
 	ReceiveMonoNs int64 `protobuf:"varint,2,opt,name=receive_mono_ns,json=receiveMonoNs,proto3" json:"receive_mono_ns,omitempty"`
-	// keyframe は, このフレームが IDR (他のフレームを参照せずに復号できるフレーム) を含むかどうか.
+	// keyframe は, 他のフレームを参照せず, このフレームから復号を始められるかどうか. H.264 では IDR.
 	Keyframe bool `protobuf:"varint,3,opt,name=keyframe,proto3" json:"keyframe,omitempty"`
-	// has_parameter_sets は, このフレームが SPS と PPS (復号に必要な設定) を含むかどうか.
+	// has_parameter_sets は, このフレームが復号に必要な設定を含むかどうか. H.264 では SPS と PPS の両方.
 	HasParameterSets bool `protobuf:"varint,4,opt,name=has_parameter_sets,json=hasParameterSets,proto3" json:"has_parameter_sets,omitempty"`
 	// discontinuity は, このフレームの直前に失われたデータがあるかどうか. 受信側は, 次の keyframe まで復号を待つ.
 	Discontinuity bool `protobuf:"varint,5,opt,name=discontinuity,proto3" json:"discontinuity,omitempty"`
-	// data は, H.264 の Annex-B 形式 (各 NAL ユニットの前に開始コードを置く形式) のバイト列.
+	// data は, 映像のバイト列. 並べ方は, カメラの映像の形式 (VideoCodec) で決まる. 同じカメラでは形式が変わらないので, フレームには入れない.
 	Data          []byte `protobuf:"bytes,6,opt,name=data,proto3" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -128,7 +178,11 @@ const file_dwr_drone_v1alpha1_video_frame_proto_rawDesc = "" +
 	"\bkeyframe\x18\x03 \x01(\bR\bkeyframe\x12,\n" +
 	"\x12has_parameter_sets\x18\x04 \x01(\bR\x10hasParameterSets\x12$\n" +
 	"\rdiscontinuity\x18\x05 \x01(\bR\rdiscontinuity\x12\x12\n" +
-	"\x04data\x18\x06 \x01(\fR\x04dataBFZDgithub.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1b\x06proto3"
+	"\x04data\x18\x06 \x01(\fR\x04data*?\n" +
+	"\n" +
+	"VideoCodec\x12\x1b\n" +
+	"\x17VIDEO_CODEC_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10VIDEO_CODEC_H264\x10\x01BFZDgithub.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1b\x06proto3"
 
 var (
 	file_dwr_drone_v1alpha1_video_frame_proto_rawDescOnce sync.Once
@@ -142,9 +196,11 @@ func file_dwr_drone_v1alpha1_video_frame_proto_rawDescGZIP() []byte {
 	return file_dwr_drone_v1alpha1_video_frame_proto_rawDescData
 }
 
+var file_dwr_drone_v1alpha1_video_frame_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_dwr_drone_v1alpha1_video_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_dwr_drone_v1alpha1_video_frame_proto_goTypes = []any{
-	(*VideoFrame)(nil), // 0: dwr.drone.v1alpha1.VideoFrame
+	(VideoCodec)(0),    // 0: dwr.drone.v1alpha1.VideoCodec
+	(*VideoFrame)(nil), // 1: dwr.drone.v1alpha1.VideoFrame
 }
 var file_dwr_drone_v1alpha1_video_frame_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -164,13 +220,14 @@ func file_dwr_drone_v1alpha1_video_frame_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_dwr_drone_v1alpha1_video_frame_proto_rawDesc), len(file_dwr_drone_v1alpha1_video_frame_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   1,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_dwr_drone_v1alpha1_video_frame_proto_goTypes,
 		DependencyIndexes: file_dwr_drone_v1alpha1_video_frame_proto_depIdxs,
+		EnumInfos:         file_dwr_drone_v1alpha1_video_frame_proto_enumTypes,
 		MessageInfos:      file_dwr_drone_v1alpha1_video_frame_proto_msgTypes,
 	}.Build()
 	File_dwr_drone_v1alpha1_video_frame_proto = out.File
