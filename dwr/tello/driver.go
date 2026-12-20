@@ -19,8 +19,14 @@ const DefaultAddr = "192.168.10.1:8889"
 // connectInterval は, 応答が無い時に "command" を送り直す間隔.
 const connectInterval = time.Second
 
-// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
-var ErrNotStarted = errors.New("tello: 機体とつながっていません")
+var (
+	// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
+	ErrNotStarted = errors.New("tello: 機体とつながっていません")
+	// ErrBusy は, 前の命令の応答を待っている間に命令した時のエラー.
+	ErrBusy = errors.New("tello: 前の命令の応答を待っています")
+	// ErrSuperseded は, 応答を待っている間に, 着陸または緊急停止が割り込んだ時のエラー. 機体が命令を実行したかどうかは分からない.
+	ErrSuperseded = errors.New("tello: 着陸または緊急停止が割り込みました")
+)
 
 // ReplyError は, 機体が命令に対して "ok" 以外を返した時のエラー.
 type ReplyError struct {
@@ -40,7 +46,11 @@ type Config struct {
 	LocalAddr string
 }
 
-// Driver は, Tello EDU 1 機と通信する. 離着陸, 緊急停止, 映像, およびテレメトリには, まだ対応していない.
+// Driver は, Tello EDU 1 機と通信する driver.Driver. 映像とテレメトリはまだ渡さない.
+//
+// 機体の応答にはどの命令への応答かが書かれていないので, 応答を待つ命令は同時に 1 つだけにする.
+// 後から来た離陸は, 待たせずに ErrBusy で断る. 待たせると, 着陸の後に離陸が実行されうる.
+// 着陸は, 前の命令を待たずに割り込む.
 type Driver struct {
 	cfg             Config
 	connectInterval time.Duration
@@ -48,6 +58,8 @@ type Driver struct {
 	mu   sync.Mutex
 	link *link // つながっていない時は nil.
 }
+
+var _ driver.Driver = (*Driver)(nil)
 
 // New は, 設定 cfg の Driver を返す. Start を呼ぶまで通信しない.
 func New(cfg Config) *Driver {
@@ -123,6 +135,35 @@ func (d *Driver) current() *link {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.link
+}
+
+// Takeoff は, driver.Driver を実装する. 機体は, 離陸し終えてから応答する.
+func (d *Driver) Takeoff(ctx context.Context) error {
+	return d.request(ctx, "takeoff", false)
+}
+
+// Land は, driver.Driver を実装する. 機体は, 着陸し終えてから応答する.
+// 応答を待っている命令があれば, 割り込んですぐに送る. 届いたかどうかを確かめて送り直すことはしない. 繰り返し呼ぶと, そのたびに送る.
+// 割り込んだ命令の応答が遅れて届くと, 着陸の応答と区別できない.
+func (d *Driver) Land(ctx context.Context) error {
+	return d.request(ctx, "land", true)
+}
+
+func (d *Driver) request(ctx context.Context, cmd string, urgent bool) error {
+	l := d.current()
+	if l == nil {
+		return ErrNotStarted
+	}
+	return l.request(ctx, cmd, urgent)
+}
+
+// Emergency は, driver.Driver を実装する. 応答を待っている命令があれば, 割り込んですぐに送る. 繰り返し呼ぶと, そのたびに送る.
+func (d *Driver) Emergency() error {
+	l := d.current()
+	if l == nil {
+		return ErrNotStarted
+	}
+	return l.emergency()
 }
 
 // SendRC は, driver.Driver を実装する.

@@ -25,7 +25,8 @@ type link struct {
 
 // call は, 応答を待っている命令 1 つ.
 type call struct {
-	reply chan string // 容量は 1. 最初の応答だけを受け取る.
+	reply      chan string   // 容量は 1. 最初の応答だけを受け取る.
+	superseded chan struct{} // 他の命令が割り込むと閉じる.
 }
 
 func newLink(conn *net.UDPConn, remote netip.AddrPort) *link {
@@ -50,7 +51,7 @@ func (l *link) close() error {
 func (l *link) connect(ctx context.Context, interval time.Duration) error {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, interval)
-		err := l.request(attempt, "command")
+		err := l.request(attempt, "command", false)
 		if err != nil && !errors.Is(err, ErrNotStarted) {
 			<-attempt.Done() // すぐに失敗した時も, 間隔を空ける.
 		}
@@ -61,14 +62,20 @@ func (l *link) connect(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// request は, cmd を送って応答を待つ. 応答にはどの命令への応答かが書かれていないので, 並行して呼んではならない.
-func (l *link) request(ctx context.Context, cmd string) error {
-	c := &call{reply: make(chan string, 1)}
+// request は, cmd を送って応答を待つ. 他の命令が応答を待っている時は, urgent なら割り込み, そうでなければ ErrBusy を返す.
+func (l *link) request(ctx context.Context, cmd string, urgent bool) error {
+	c := &call{reply: make(chan string, 1), superseded: make(chan struct{})}
 	l.mu.Lock()
-	l.pending = c
+	if l.pending != nil && !urgent {
+		l.mu.Unlock()
+		return ErrBusy
+	}
+	l.supersede(c)
+	// ロックしたまま送り, 送る順番と pending の順番を揃える.
+	err := l.send(cmd)
 	l.mu.Unlock()
-	defer l.finish()
-	if err := l.send(cmd); err != nil {
+	defer l.finish(c)
+	if err != nil {
 		return err
 	}
 
@@ -78,6 +85,8 @@ func (l *link) request(ctx context.Context, cmd string) error {
 			return &ReplyError{Command: cmd, Reply: reply}
 		}
 		return nil
+	case <-c.superseded:
+		return ErrSuperseded
 	case <-l.closed:
 		return ErrNotStarted
 	case <-ctx.Done():
@@ -85,10 +94,28 @@ func (l *link) request(ctx context.Context, cmd string) error {
 	}
 }
 
-func (l *link) finish() {
+// emergency は, 応答を待っている命令に割り込んで緊急停止を送る. 応答は待たない.
+func (l *link) emergency() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pending = nil
+	l.supersede(nil)
+	return l.send("emergency")
+}
+
+// supersede は, 応答を待っている命令を打ち切り, c に置き換える. l.mu をロックして呼ぶ.
+func (l *link) supersede(c *call) {
+	if l.pending != nil {
+		close(l.pending.superseded)
+	}
+	l.pending = c
+}
+
+func (l *link) finish(c *call) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pending == c {
+		l.pending = nil
+	}
 }
 
 func (l *link) send(cmd string) error {
