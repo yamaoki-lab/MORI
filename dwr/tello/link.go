@@ -11,13 +11,16 @@ import (
 	"time"
 )
 
-// link は, Start から Stop までの, 機体とのコマンドのやり取り.
+// link は, Start から Stop までの, 機体との通信.
 type link struct {
 	conn   *net.UDPConn
 	remote netip.AddrPort
 	closed chan struct{} // close で閉じる.
-	done   chan struct{} // 受信の goroutine が終わると閉じる.
+	done   chan struct{} // 応答を受信する goroutine が終わると閉じる.
 	once   sync.Once
+
+	// receivers は, 応答の他に機体から届くものを受け取る処理. newLink の直後にだけ足す.
+	receivers []*receiver
 
 	mu      sync.Mutex
 	pending *call // 応答を待っている命令. 無ければ nil.
@@ -36,14 +39,20 @@ func newLink(conn *net.UDPConn, remote netip.AddrPort) *link {
 	return l
 }
 
-// close は, ソケットを閉じ, 受信の goroutine の終了を待つ. 応答を待っている命令は ErrNotStarted を返す.
+// close は, 全てのソケットを閉じ, 全ての受信 goroutine の終了を待つ. 応答を待っている命令は ErrNotStarted を返す.
 func (l *link) close() error {
 	var err error
 	l.once.Do(func() {
 		close(l.closed)
 		err = l.conn.Close()
+		for _, r := range l.receivers {
+			err = errors.Join(err, r.conn.Close())
+		}
 	})
 	<-l.done
+	for _, r := range l.receivers {
+		<-r.done
+	}
 	return err
 }
 

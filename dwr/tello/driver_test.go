@@ -13,10 +13,15 @@ import (
 	"github.com/yamaoki-lab/MORI/dwr/tello/tellotest"
 )
 
+// testConfig は, s につながり, 空いているポートで受信する設定を返す.
+func testConfig(s *tellotest.Server) Config {
+	return Config{Addr: s.Addr(), StateAddr: "127.0.0.1:0"}
+}
+
 // startDriver は, s につながった Driver を返す.
 func startDriver(t *testing.T, s *tellotest.Server) *Driver {
 	t.Helper()
-	d := New(Config{Addr: s.Addr()})
+	d := New(testConfig(s))
 	d.connectInterval = 10 * time.Millisecond
 	t.Cleanup(func() { d.Stop() })
 	if err := d.Start(t.Context(), nil); err != nil {
@@ -104,7 +109,7 @@ func TestStartGivesUp(t *testing.T) {
 	} {
 		s := tellotest.NewServer(t)
 		s.Script("command", reply)
-		d := New(Config{Addr: s.Addr()})
+		d := New(testConfig(s))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
 		if err := d.Start(ctx, nil); !isWant(err) {
@@ -123,7 +128,7 @@ func TestStartGivesUp(t *testing.T) {
 func TestStopWhileStarting(t *testing.T) {
 	s := tellotest.NewServer(t)
 	s.Script("command", "")
-	d := New(Config{Addr: s.Addr()})
+	d := New(testConfig(s))
 	d.connectInterval = 50 * time.Millisecond
 	start := async(t, func() error { return d.Start(context.Background(), nil) })
 	s.Wait(t, "command", 1)
@@ -239,7 +244,7 @@ func TestExtraReplies(t *testing.T) {
 func TestForeignSender(t *testing.T) {
 	s := tellotest.NewServer(t)
 	s.Script("command", "")
-	d := New(Config{Addr: s.Addr()})
+	d := New(testConfig(s))
 	d.connectInterval = time.Minute
 	defer d.Stop()
 	start := async(t, func() error { return d.Start(t.Context(), nil) })
@@ -271,7 +276,9 @@ func TestStop(t *testing.T) {
 	local := free.LocalAddr().String()
 	free.Close()
 
-	d := New(Config{Addr: s.Addr(), LocalAddr: local})
+	cfg := testConfig(s)
+	cfg.LocalAddr = local
+	d := New(cfg)
 	for i := range 3 {
 		if err := d.Start(t.Context(), nil); err != nil {
 			t.Fatal(err)
@@ -309,12 +316,13 @@ func TestStop(t *testing.T) {
 }
 
 func TestBadAddress(t *testing.T) {
-	for _, cfg := range []Config{{Addr: "no port"}, {LocalAddr: "no port"}} {
+	for _, cfg := range []Config{{Addr: "no port"}, {LocalAddr: "no port"}, {StateAddr: "no port"}} {
 		if err := New(cfg).Start(t.Context(), nil); err == nil {
 			t.Errorf("Start with %+v succeeded", cfg)
 		}
 	}
-	if got := New(Config{}).cfg.Addr; got != DefaultAddr {
-		t.Errorf("default address = %q", got)
+	want := Config{Addr: DefaultAddr, StateAddr: DefaultStateAddr}
+	if got := New(Config{}).cfg; got != want {
+		t.Errorf("default config = %+v, want %+v", got, want)
 	}
 }
