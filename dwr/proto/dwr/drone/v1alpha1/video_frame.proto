@@ -5,8 +5,8 @@ package dwr.drone.v1alpha1;
 option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1";
 
 // VideoFrame は, カメラ 1 本の映像の 1 フレーム (H.264 のアクセスユニット 1 つ).
-// HTTP のフレーム配信と MCAP への記録で同じ型を使う.
-// HTTP のフレーム配信では, 1 フレームを 1 メッセージとし, その前にメッセージの長さを 4 バイトのビッグエンディアンで置く.
+// HTTP のフレーム配信に使う. 録画には使わない. 録画では, 映像を動画ファイルに書き, MCAP にはフレーム番号や時刻だけを残す.
+// 配信では, 1 フレームを 1 メッセージとし, その前にメッセージの長さを 4 バイトのビッグエンディアンで置く.
 message VideoFrame {
   // frame_seq は, カメラごとに 1 ずつ増えるフレーム番号. 自己位置推定などの外部の処理は, 結果をこの番号で映像と対応させる.
   // 途中で受け取れなかったフレームがあっても番号は詰めず, discontinuity で示す.
