@@ -1,0 +1,10 @@
+# .proto の置き場と, lint の決まり.
+version: v2 # yamaoki-lint:ignore
+modules:
+  - path: proto
+lint:
+  # COMMENTS は, 全ての要素に説明を求める. 説明からドキュメントを生成するため.
+  use:
+    - STANDARD
+    - COMMENTS
+# breaking の検査は, MCAP への記録を実際に始める時に入れる. それまでは記録済みのデータが無く, 型を直しても読めなくなるものが無いため.
