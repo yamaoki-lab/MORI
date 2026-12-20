@@ -167,9 +167,9 @@ func TestMultipleSlicesWithPacketSize(t *testing.T) {
 	if len(aus) != testFrames {
 		t.Fatalf("got %d access units, want %d", len(aus), testFrames)
 	}
-	// 最初のフレームは, 2 つ目のスライスが届く前に返るので, 1 つ目のスライスだけになる.
+	// 最初のフレームは, 2 つ目のスライスが届く前に返るので壊れる. 次のフレームでそれを伝える.
 	for i, au := range aus {
-		wantSlices := 3
+		wantSlices, wantLost := 3, i == 1
 		if i == 0 {
 			wantSlices = 1
 		}
@@ -179,8 +179,112 @@ func TestMultipleSlicesWithPacketSize(t *testing.T) {
 				n++
 			}
 		}
-		if n != wantSlices {
-			t.Errorf("access unit %d: %d slices, want %d", i, n, wantSlices)
+		if n != wantSlices || au.Discontinuity != wantLost {
+			t.Errorf("access unit %d: %d slices, Discontinuity = %v, want %d, %v", i, n, au.Discontinuity, wantSlices, wantLost)
+		}
+	}
+}
+
+// TestLoss は, パケットが失われた時に, 次に届いたフレームだけに Discontinuity が付くことを確かめる.
+func TestLoss(t *testing.T) {
+	const size = 100
+	stream := readStream(t, "single_slice.h264")
+	// フレームごとのパケットの列. SPS と PPS は, 次のフレームに含める.
+	var frames [][][]byte
+	var pending [][]byte
+	for _, nal := range splitNALs(stream) {
+		pending = append(pending, datagrams(nal, size)...)
+		if isSlice(nal) {
+			frames = append(frames, pending)
+			pending = nil
+		}
+	}
+	const lost = 4
+	if len(frames[lost]) < 3 {
+		t.Fatalf("frame %d has only %d packets", lost, len(frames[lost]))
+	}
+
+	tests := []struct {
+		name string
+		drop func(frame [][]byte) [][]byte
+	}{
+		{"whole frame", func([][]byte) [][]byte { return nil }},
+		{"first packet", func(f [][]byte) [][]byte { return f[1:] }},
+		{"all but the last packet", func(f [][]byte) [][]byte { return f[len(f)-1:] }},
+	}
+	for _, packetSize := range []int{0, size} {
+		for _, tt := range tests {
+			if packetSize == 0 && tt.name != "whole frame" {
+				continue // 残ったパケットが前のフレームに付き, 区切れない.
+			}
+			s := NewSplitter(packetSize)
+			var aus []driver.AccessUnit
+			for i, f := range frames {
+				if i == lost {
+					f = tt.drop(f)
+				}
+				for _, p := range f {
+					aus = append(aus, s.Push(p, 0)...)
+				}
+			}
+			aus = append(aus, s.Flush()...)
+			if len(aus) != testFrames-1 {
+				t.Errorf("%s, packet size %d: got %d access units, want %d", tt.name, packetSize, len(aus), testFrames-1)
+				continue
+			}
+			for i, au := range aus {
+				if want := i == lost; au.Discontinuity != want {
+					t.Errorf("%s, packet size %d: access unit %d: Discontinuity = %v, want %v", tt.name, packetSize, i, au.Discontinuity, want)
+				}
+			}
+		}
+	}
+}
+
+// TestFrameNum は, frame_num の飛びだけから欠落を見つけることを, 作成した NAL ユニットで確かめる.
+func TestFrameNum(t *testing.T) {
+	idr := slice(nalIDRSlice, 0, 0)
+	p := func(n uint32) []byte { return slice(nalSlice, 0, n) }
+	nonRef := func(n uint32) []byte {
+		b := p(n)
+		b[0] &^= 0x60
+		return b
+	}
+	tests := []struct {
+		name string
+		nals [][]byte
+		want string // アクセスユニットごとに, Discontinuity なら x, そうでなければ '.'.
+	}{
+		{"in order", [][]byte{sps(baseline), idr, p(1), p(2), p(3)}, "...."},
+		{"skipped", [][]byte{sps(baseline), idr, p(1), p(3), p(4)}, "..x."},
+		{"wraps around", [][]byte{sps(baseline), idr, p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10), p(11), p(12), p(13), p(14), p(15), p(0), p(1)}, strings.Repeat(".", 18)},
+		{"non-reference frames", [][]byte{sps(baseline), idr, nonRef(1), nonRef(1), p(1), p(2)}, "....."},
+		{"new IDR", [][]byte{sps(baseline), idr, p(1), p(2), idr, p(1)}, "....."},
+		{"POC type 0", [][]byte{sps(pocType0 + "0"), idr, p(1), p(3)}, "..x"},
+		{"POC type 0, gaps allowed", [][]byte{sps(pocType0 + "1"), idr, p(1), p(3)}, "..."},
+		{"POC type 1", [][]byte{sps(pocType1 + "0"), idr, p(1), p(3)}, "..x"},
+		{"POC type 1, gaps allowed", [][]byte{sps(pocType1 + "1"), idr, p(1), p(3)}, "..."},
+		{"gaps allowed", [][]byte{sps(gapsAllowed), idr, p(1), p(3)}, "..."},
+		{"no SPS", [][]byte{idr, p(1), p(3)}, "..."},
+		{"High codec profile", [][]byte{sps("01100100" + baseline[8:]), idr, p(1), p(3)}, "..."},
+		{"joined at a P frame", [][]byte{p(5), p(6)}, "x."},
+		{"rest of a slice", [][]byte{sps(baseline), idr, slice(nalSlice, 5, 2), p(1), p(2)}, ".x."},
+		{"data partitioning", [][]byte{sps(baseline), idr, {0x42, 0x80}, p(1)}, ".x"},
+		{"cut slice header", [][]byte{sps(baseline), idr, {0x41}, p(1)}, ".x"},
+	}
+	for _, tt := range tests {
+		s := NewSplitter(0)
+		var aus []driver.AccessUnit
+		for _, nal := range tt.nals {
+			aus = append(aus, s.Push(withStartCode(nal), 0)...)
+		}
+		aus = append(aus, s.Flush()...)
+		var got strings.Builder
+		for _, au := range aus {
+			got.WriteByte(map[bool]byte{true: 'x', false: '.'}[au.Discontinuity])
+		}
+		if got.String() != tt.want {
+			t.Errorf("%s: Discontinuity = %q, want %q", tt.name, got.String(), tt.want)
 		}
 	}
 }
@@ -201,8 +305,8 @@ func TestSkipsUnreadable(t *testing.T) {
 		s.Push(tt.input, 0)
 		s.Push(idr, 0)
 		got := s.Flush()
-		if len(got) != 1 || !got[0].Keyframe || !bytes.Equal(got[0].Data, idr) {
-			t.Errorf("%s: got %+v, want only the IDR", tt.name, got)
+		if len(got) != 1 || !got[0].Keyframe || !got[0].Discontinuity || !bytes.Equal(got[0].Data, idr) {
+			t.Errorf("%s: got %+v, want only the IDR after a discontinuity", tt.name, got)
 		}
 	}
 }
@@ -216,8 +320,8 @@ func TestEndlessNAL(t *testing.T) {
 		t.Errorf("%d bytes are still buffered", len(s.buf))
 	}
 	s.Push(withStartCode(slice(nalIDRSlice, 0, 0)), 0)
-	if got := s.Flush(); len(got) != 1 {
-		t.Errorf("got %d access units, want 1", len(got))
+	if got := s.Flush(); len(got) != 1 || !got[0].Discontinuity {
+		t.Errorf("got %d access units, want one after a discontinuity", len(got))
 	}
 }
 
@@ -242,6 +346,25 @@ func TestHasParameterSets(t *testing.T) {
 	}
 }
 
+func TestParseSPS(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		nal  []byte
+		want spsInfo
+	}{
+		{"Baseline", sps(baseline), spsInfo{frameNumBits: 4}},
+		{"16 bits", sps("01000010" + "0000000000011110" + "1" + ue(12) + "011" + "010" + "0"), spsInfo{frameNumBits: 16}},
+		{"too many bits", sps("01000010" + "0000000000011110" + "1" + ue(13) + "011" + "010" + "0"), spsInfo{}},
+		{"cut", sps(baseline)[:4], spsInfo{}},
+		// 00 00 の後に 03 が挟まる.
+		{"escaped", sps("01000010" + "0000000000000000" + ue(63) + ue(2) + "011" + "010" + "1"), spsInfo{frameNumBits: 6, gapsAllowed: true}},
+	} {
+		if got := parseSPS(tt.nal); got != tt.want {
+			t.Errorf("%s: parseSPS(%x) = %+v, want %+v", tt.name, tt.nal, got, tt.want)
+		}
+	}
+}
+
 func TestParseSliceHeader(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -256,7 +379,7 @@ func TestParseSliceHeader(t *testing.T) {
 		{"cut", slice(nalSlice, 400, 0)[:3], 0, false},
 		{"too many zeros", append([]byte{0x41}, bytes.Repeat([]byte{0, 0, 3}, 4)...), 0, false},
 	} {
-		h, ok := parseSliceHeader(tt.nal)
+		h, ok := parseSliceHeader(tt.nal, spsInfo{})
 		if ok != tt.ok || ok && h.firstMB != tt.want {
 			t.Errorf("%s: parseSliceHeader(%x) = %+v, %v, want firstMB %d, %v", tt.name, tt.nal, h, ok, tt.want, tt.ok)
 		}
@@ -292,7 +415,11 @@ func FuzzSplitter(f *testing.F) {
 // SPS の内容. frame_num は 4 ビット.
 const (
 	//          codec profile  制約と level       id  log2  POC       refs
-	baseline = "01000010" + "0000000000011110" + "1" + "1" + "011" + "010" + "0"
+	baseline    = "01000010" + "0000000000011110" + "1" + "1" + "011" + "010" + "0"
+	gapsAllowed = "01000010" + "0000000000011110" + "1" + "1" + "011" + "010" + "1"
+	// gaps_in_frame_num_value_allowed_flag の手前まで. pocType1 には, offset_for_ref_frame が 2 つある.
+	pocType0 = "01000010" + "0000000000011110" + "1" + "1" + "1" + "00100" + "010"
+	pocType1 = "01000010" + "0000000000011110" + "1" + "1" + "010" + "0" + "1" + "1" + "011" + "00100" + "00101" + "010"
 )
 
 func newStream(nals ...[]byte) []byte {

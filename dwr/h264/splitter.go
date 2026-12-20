@@ -1,6 +1,6 @@
 // Package h264 は, 分割されて届く H.264 の Annex-B のバイト列を, フレーム (アクセスユニット) ごとに区切る.
 //
-// 復号はしない. 区切りを知るために, スライスヘッダの先頭の項目だけを読む.
+// 復号はしない. 区切りと欠落を知るために, SPS とスライスヘッダの先頭の項目だけを読む.
 // 対象は, 機体が低遅延で送る, B フレームやフィールドの無い映像.
 package h264
 
@@ -26,7 +26,8 @@ var startCode = []byte{0, 0, 0, 1}
 
 // Splitter は, 届いた順に渡されたバイト列を, アクセスユニットに区切る. 並行して使ってはならない.
 //
-// 失われたデータがあっても, それを知らせない. 返すアクセスユニットの Discontinuity は, 常に false になる.
+// 失われたデータは, フレームごとに増える番号 (frame_num) の飛びと, 開始コードより前に残ったバイト列で見つける.
+// NAL ユニットの途中や末尾だけが失われた場合は, 見つけられない.
 type Splitter struct {
 	// packetSize は, 送信側が NAL ユニットを分割する大きさ. 0 なら分割の仕方を仮定しない.
 	packetSize int
@@ -44,9 +45,18 @@ type Splitter struct {
 	hasSlice bool
 	hasSPS   bool
 	hasPPS   bool
+	frameNum uint32
 
 	// multiSlice は, 1 フレームが複数のスライスに分かれた映像だと分かったかどうか.
 	multiSlice bool
+	// lost は, 次のフレームより前に失われたデータがあるかどうか.
+	lost bool
+	// started は, フレームの先頭を 1 つでも受け取ったかどうか.
+	started bool
+	// sps は, 最後に受け取った SPS. frame_num を読むのに使う.
+	sps spsInfo
+	// refFrameNum は, 最後に受け取った参照フレームの frame_num.
+	refFrameNum uint32
 
 	out []driver.AccessUnit
 }
@@ -99,6 +109,7 @@ func (s *Splitter) Push(packet []byte, at monotime.Time) []driver.AccessUnit {
 	switch {
 	case !s.inNAL:
 		// 開始コードがまだ無い. またがる分だけを残し, それより前を捨てる.
+		s.dropGarbage(s.buf[:s.scanned])
 		s.buf = s.buf[s.scanned:]
 		s.scanned = 0
 	case len(packet) < s.packetSize:
@@ -108,6 +119,7 @@ func (s *Splitter) Push(packet []byte, at monotime.Time) []driver.AccessUnit {
 			s.endAccessUnit()
 		}
 	case len(s.buf) > maxNALSize:
+		s.lost = true
 		s.leaveNAL()
 	}
 	return s.out
@@ -129,10 +141,21 @@ func (s *Splitter) leaveNAL() {
 	s.inNAL = false
 }
 
+// dropGarbage は, NAL ユニットの外のバイト列を捨てる. 0 でないバイトがあれば, 先頭が失われた NAL ユニットの残りとみなす.
+func (s *Splitter) dropGarbage(b []byte) {
+	if len(bytes.Trim(b, "\x00")) > 0 {
+		s.lost = true
+	}
+}
+
 // endNAL は, 末尾まで届いた NAL ユニットを, 組み立て中のアクセスユニットに加える.
 // NAL ユニットの外のバイト列であれば捨てる.
 func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
-	if !s.inNAL || len(nal) == 0 {
+	if !s.inNAL {
+		s.dropGarbage(nal)
+		return
+	}
+	if len(nal) == 0 {
 		return
 	}
 	typ := nal[0] & 0x1f
@@ -141,7 +164,8 @@ func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
 		s.addSlice(nal, at)
 		return
 	case 2, 3, 4:
-		// データ分割されたスライス. 対象の映像には無いので捨てる.
+		// データ分割されたスライス. 対象の映像には無いので, 読めないデータとして扱う.
+		s.lost = true
 		return
 	case 6, nalSPS, nalPPS, 9, 14, 15, 16, 17, 18:
 		// スライスの後にこれらが来たら, 次のアクセスユニットが始まっている (H.264 7.4.1.2.3).
@@ -152,6 +176,7 @@ func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
 	switch typ {
 	case nalSPS:
 		s.hasSPS = true
+		s.sps = parseSPS(nal)
 	case nalPPS:
 		s.hasPPS = true
 	}
@@ -160,25 +185,42 @@ func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
 
 // addSlice は, スライスを加える. 読めないか, フレームの先頭が失われていれば捨てる.
 func (s *Splitter) addSlice(nal []byte, at monotime.Time) {
-	h, ok := parseSliceHeader(nal)
+	h, ok := parseSliceHeader(nal, s.sps)
 	if !ok {
+		s.lost = true
 		return
 	}
 	if h.firstMB != 0 {
 		s.multiSlice = true
-		// 先頭のスライスが無ければ捨てる.
-		if s.hasSlice {
-			s.append(nal, at)
+		if !s.hasSlice || h.frameNum != s.frameNum {
+			// このフレームの先頭のスライスが無い.
+			s.lost = true
+			return
 		}
+		s.append(nal, at)
 		return
 	}
 
 	if s.hasSlice {
 		s.endAccessUnit()
 	}
-	s.au.Keyframe = nal[0]&0x1f == nalIDRSlice
+	idr := nal[0]&0x1f == nalIDRSlice
+	s.au.Keyframe = idr
+	s.au.Discontinuity = s.lost || (!s.started && !idr) || (!idr && s.skipped(h.frameNum))
+	s.started = true
+	s.lost = false
 	s.hasSlice = true
+	s.frameNum = h.frameNum
+	if nal[0]&0x60 != 0 {
+		s.refFrameNum = h.frameNum
+	}
 	s.append(nal, at)
+}
+
+// skipped は, 最後の参照フレームと frameNum の間に, 受け取っていない参照フレームがあるかどうかを返す.
+func (s *Splitter) skipped(frameNum uint32) bool {
+	// SPS を読めていない時は, 両辺とも 0 になるので false を返す.
+	return !s.sps.gapsAllowed && frameNum != (s.refFrameNum+1)&(1<<s.sps.frameNumBits-1)
 }
 
 func (s *Splitter) append(nal []byte, at monotime.Time) {
