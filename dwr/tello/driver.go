@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
+	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 )
 
 // DefaultAddr は, 機体が Wi-Fi のアクセスポイントになる時の, コマンドの宛先. SDK の説明書で定められた値.
@@ -19,7 +20,13 @@ const DefaultAddr = "192.168.10.1:8889"
 // DefaultStateAddr は, 状態を受け取るローカルのアドレス. ポートは, SDK の説明書で定められた値.
 const DefaultStateAddr = ":8890"
 
-// connectInterval は, 応答が無い時に "command" を送り直す間隔.
+// DefaultVideoAddr は, 映像を受け取るローカルのアドレス. ポートは, SDK の説明書で定められた値.
+const DefaultVideoAddr = ":11111"
+
+// cameraID は, 前方のカメラの ID. SDK で映像を受け取れるカメラは, これだけ.
+const cameraID = "front"
+
+// connectInterval は, 応答が無い時に "command" と "streamon" を送り直す間隔.
 const connectInterval = time.Second
 
 // linkTimeout は, 状態が届かなくなってから, つながりが途絶えたとみなすまでの時間. 状態は約 100 ms ごとに届く.
@@ -52,9 +59,15 @@ type Config struct {
 	LocalAddr string
 	// StateAddr は, 状態を受け取るローカルのアドレス. 空なら DefaultStateAddr. 実機は送り先のポートを変えられないので, 変えるのはテストの時だけ.
 	StateAddr string
+	// VideoAddr は, 映像を受け取るローカルのアドレス. 空なら DefaultVideoAddr. StateAddr と同じく, 変えるのはテストの時だけ.
+	VideoAddr string
+	// VideoPacketSize は, 機体が映像を分割して送る時の, パケットの大きさ (バイト). 意味は h264.NewSplitter の packetSize と同じ.
+	// 0 なら分からないものとして扱い, 各フレームを, 次のフレームの最初の NAL ユニットが届き終えるまで待って渡す.
+	// 1460 と言われているが, 実機で確かめるまで既定にはしない. 実際より大きい値にすると, 全てのフレームが途中で切れる.
+	VideoPacketSize int
 }
 
-// Driver は, Tello EDU 1 機と通信する driver.Driver. 映像はまだ渡さない.
+// Driver は, Tello EDU 1 機と通信する driver.Driver.
 //
 // 機体の応答にはどの命令への応答かが書かれていないので, 応答を待つ命令は同時に 1 つだけにする.
 // 後から来た離陸は, 待たせずに ErrBusy で断る. 待たせると, 着陸の後に離陸が実行されうる.
@@ -78,24 +91,31 @@ func New(cfg Config) *Driver {
 	if cfg.StateAddr == "" {
 		cfg.StateAddr = DefaultStateAddr
 	}
+	if cfg.VideoAddr == "" {
+		cfg.VideoAddr = DefaultVideoAddr
+	}
 	return &Driver{cfg: cfg, connectInterval: connectInterval, linkTimeout: linkTimeout}
 }
 
-// Cameras は, driver.Driver を実装する. 映像にはまだ対応していないので, 何も返さない.
+// Cameras は, driver.Driver を実装する.
 func (d *Driver) Cameras() []driver.Camera {
-	return nil
+	return []driver.Camera{{ID: cameraID, Codec: dronev1alpha1.VideoCodec_VIDEO_CODEC_H264}}
 }
 
 // Start は, driver.Driver を実装する. 機体が応答するか, ctx が終わるまで試し続ける.
-// 状態が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いた状態を sink へ渡すことがある.
+// 状態と映像が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いたものを sink へ渡すことがある.
 func (d *Driver) Start(ctx context.Context, sink driver.Sink) error {
 	l, err := d.open(sink)
 	if err != nil {
 		return err
 	}
-	if err := l.connect(ctx, d.connectInterval); err != nil {
+	if err := l.retry(ctx, "command", d.connectInterval); err != nil {
 		d.close(l)
 		return fmt.Errorf("tello: 機体とつながりませんでした: %w", err)
+	}
+	if err := l.retry(ctx, "streamon", d.connectInterval); err != nil {
+		d.close(l)
+		return fmt.Errorf("tello: 映像の送信を始められませんでした: %w", err)
 	}
 	return nil
 }
@@ -119,8 +139,15 @@ func (d *Driver) open(sink driver.Sink) (*link, error) {
 		conn.Close()
 		return nil, err
 	}
+	video, err := listen("映像", d.cfg.VideoAddr)
+	if err != nil {
+		conn.Close()
+		state.Close()
+		return nil, err
+	}
 	d.link = newLink(conn, remote.AddrPort())
 	d.link.receiveState(state, sink, d.linkTimeout)
+	d.link.receiveVideo(video, sink, d.cfg.VideoPacketSize)
 	return d.link, nil
 }
 

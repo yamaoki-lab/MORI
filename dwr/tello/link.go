@@ -56,11 +56,11 @@ func (l *link) close() error {
 	return err
 }
 
-// connect は, 機体を SDK のモードにする. 応答が無ければ, ctx が終わるまで interval ごとに送り直す.
-func (l *link) connect(ctx context.Context, interval time.Duration) error {
+// retry は, cmd を送って応答を待つ. "ok" が返らなければ, ctx が終わるまで interval ごとに送り直す.
+func (l *link) retry(ctx context.Context, cmd string, interval time.Duration) error {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, interval)
-		err := l.request(attempt, "command", false)
+		err := l.request(attempt, cmd, false)
 		if err != nil && !errors.Is(err, ErrNotStarted) {
 			<-attempt.Done() // すぐに失敗した時も, 間隔を空ける.
 		}

@@ -15,7 +15,7 @@ import (
 
 // testConfig は, s につながり, 空いているポートで受信する設定を返す.
 func testConfig(s *tellotest.Server) Config {
-	return Config{Addr: s.Addr(), StateAddr: "127.0.0.1:0"}
+	return Config{Addr: s.Addr(), StateAddr: "127.0.0.1:0", VideoAddr: "127.0.0.1:0"}
 }
 
 // startDriver は, s につながった Driver を返す.
@@ -63,7 +63,7 @@ func TestFlight(t *testing.T) {
 	if err := d.Land(t.Context()); err != nil || s.Flying() {
 		t.Fatalf("Land = %v, flying = %v", err, s.Flying())
 	}
-	want := []string{"command", "takeoff", "rc 10 -20 30 -40", "land"}
+	want := []string{"command", "streamon", "takeoff", "rc 10 -20 30 -40", "land"}
 	if got := s.Received(); !slices.Equal(got, want) {
 		t.Errorf("received %q, want %q", got, want)
 	}
@@ -84,16 +84,17 @@ func TestRCCommand(t *testing.T) {
 	}
 }
 
-// TestStartRetries は, "command" またはその応答が失われても, 間隔を空けて送り直し, つながることを確かめる.
+// TestStartRetries は, "command" と "streamon", またはその応答が失われても, 間隔を空けて送り直し, つながることを確かめる.
 func TestStartRetries(t *testing.T) {
 	s := tellotest.NewServer(t)
 	s.Script("command", "", "error", "ok")
+	s.Script("streamon", "", "error", "ok")
 	begin := time.Now()
 	startDriver(t, s)
-	if got := time.Since(begin); got < 20*time.Millisecond {
-		t.Errorf("connected after %v, want two intervals of 10ms", got)
+	if got := time.Since(begin); got < 40*time.Millisecond {
+		t.Errorf("connected after %v, want four intervals of 10ms", got)
 	}
-	if got, want := s.Received(), []string{"command", "command", "command"}; !slices.Equal(got, want) {
+	if got, want := s.Received(), []string{"command", "command", "command", "streamon", "streamon", "streamon"}; !slices.Equal(got, want) {
 		t.Errorf("received %q, want %q", got, want)
 	}
 }
@@ -169,7 +170,7 @@ func TestBusy(t *testing.T) {
 	if err := first(); err != nil {
 		t.Errorf("first Takeoff = %v", err)
 	}
-	if got, want := s.Received(), []string{"command", "takeoff"}; !slices.Equal(got, want) {
+	if got, want := s.Received(), []string{"command", "streamon", "takeoff"}; !slices.Equal(got, want) {
 		t.Errorf("received %q, want %q", got, want)
 	}
 }
@@ -244,6 +245,7 @@ func TestExtraReplies(t *testing.T) {
 func TestForeignSender(t *testing.T) {
 	s := tellotest.NewServer(t)
 	s.Script("command", "")
+	s.Script("streamon", "ok")
 	d := New(testConfig(s))
 	d.connectInterval = time.Minute
 	defer d.Stop()
@@ -316,12 +318,12 @@ func TestStop(t *testing.T) {
 }
 
 func TestBadAddress(t *testing.T) {
-	for _, cfg := range []Config{{Addr: "no port"}, {LocalAddr: "no port"}, {StateAddr: "no port"}} {
+	for _, cfg := range []Config{{Addr: "no port"}, {LocalAddr: "no port"}, {StateAddr: "no port"}, {VideoAddr: "no port"}} {
 		if err := New(cfg).Start(t.Context(), nil); err == nil {
 			t.Errorf("Start with %+v succeeded", cfg)
 		}
 	}
-	want := Config{Addr: DefaultAddr, StateAddr: DefaultStateAddr}
+	want := Config{Addr: DefaultAddr, StateAddr: DefaultStateAddr, VideoAddr: DefaultVideoAddr}
 	if got := New(Config{}).cfg; got != want {
 		t.Errorf("default config = %+v, want %+v", got, want)
 	}

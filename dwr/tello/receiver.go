@@ -9,12 +9,16 @@ import (
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
+	"github.com/yamaoki-lab/MORI/dwr/h264"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 	"github.com/yamaoki-lab/MORI/dwr/telemetry"
 )
 
 // maxDatagram は, UDP のデータグラムの大きさの上限. これだけ読めば, 届いたデータが途中で切れない.
 const maxDatagram = 64 << 10
+
+// videoReadBuffer は, 映像を受け取るソケットの受信バッファの大きさ. 受信 goroutine がしばらく動けなくても, 取りこぼさないようにする.
+const videoReadBuffer = 1 << 20
 
 // receiver は, 機体が一方的に送ってくるデータを 1 つのポートで受け取る.
 type receiver struct {
@@ -75,6 +79,24 @@ func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout time.Du
 				sink.Link(driver.LinkUp)
 			}
 			sink.Telemetry(telemetry.Raw(telemetry.FormatTello, at, bytes.Clone(state)))
+		}
+	})
+}
+
+// receiveVideo は, conn に届く映像をフレームに区切り, sink へ渡し始める. packetSize は, h264.NewSplitter に渡す.
+// 閉じられた時に区切り終えていないフレームは, 最後まで届いたかどうか分からないので捨てる.
+func (l *link) receiveVideo(conn *net.UDPConn, sink driver.Sink, packetSize int) {
+	conn.SetReadBuffer(videoReadBuffer) // OS の上限を超えて断られても, 既定の大きさで受け取れる.
+	l.startReceiver(conn, func(r *receiver) {
+		splitter := h264.NewSplitter(packetSize)
+		for {
+			packet, err := r.read()
+			if err != nil {
+				return
+			}
+			for _, au := range splitter.Push(packet, monotime.Now()) {
+				sink.VideoAccessUnit(cameraID, au)
+			}
 		}
 	})
 }
