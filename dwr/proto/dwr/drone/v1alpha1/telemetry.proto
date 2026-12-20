@@ -17,41 +17,49 @@ message RawTelemetry {
   bytes payload = 4;
 }
 
-// Telemetry は, 機体の物理的な状態の 1 回分を, 統一した項目と SI の単位 (メートル, 秒, ラジアン) で表したもの. 温度だけは摂氏.
-// RawTelemetry から変換して作る. 機体が報告しない値は持たない (メッセージは未設定, 数値は optional で未設定).
+// Telemetry は, 機体の 1 回分の物理的な状態を, 統一した項目と SI の単位 (メートル, 秒) で表したもの. 温度だけは摂氏.
+// RawTelemetry から変換して作る. 機体が報告しない値は持たず, 他の項目から計算して埋めることもしない (メッセージは未設定, 数値は optional で未設定).
+//
+// 軸は, どちらも右手系とする.
+// 機体軸は, +X が左, +Y が上, +Z が前.
+// 機体ローカル空間の軸は, +Y が真上 (重力の反対向き). 水平方向の基準は機体によって異なるので, サンプルごとではなく機体の情報に持たせる.
 message Telemetry {
   // receive_mono_ns は, dwr がこの状態を受け取った時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
   int64 receive_mono_ns = 1;
-  // attitude は, 機体の姿勢.
-  Attitude attitude = 2;
-  // velocity は, 機体の速度 (m/s). 軸の向きは, 形式ごとの変換関数の説明を参照. 統一した軸は, 自己位置推定とあわせて決める.
-  Vector3 velocity = 3;
-  // acceleration は, 機体の加速度 (m/s²). 軸の向きは velocity と同じ.
-  Vector3 acceleration = 4;
+  // attitude は, 機体の姿勢. 機体軸で表したベクトルを, 機体ローカル空間の軸へ回す回転.
+  Quaternion attitude = 2;
+  // velocity_body は, 機体軸で表した速度 (m/s).
+  Vector3 velocity_body = 3;
+  // velocity_local は, 機体ローカル空間の軸で表した速度 (m/s). 空間は attitude と同じ.
+  Vector3 velocity_local = 4;
+  // acceleration は, 機体軸で表した固有加速度 (m/s²). センサの測定値のままで, 重力を含む. 水平に静止している時は, +Y の向きに約 9.8 になる.
+  Vector3 acceleration = 5;
   // height_m は, 離陸した地点からの高さ (m).
-  optional double height_m = 5;
+  optional double height_m = 6;
   // ground_distance_m は, 距離センサで測った地面までの距離 (m).
-  optional double ground_distance_m = 6;
+  optional double ground_distance_m = 7;
   // barometric_altitude_m は, 気圧から求めた高度 (m). 起点は機体による.
-  optional double barometric_altitude_m = 7;
+  optional double barometric_altitude_m = 8;
   // battery_percent は, バッテリーの残量 (0 から 100 の百分率).
-  optional uint32 battery_percent = 8;
+  optional uint32 battery_percent = 9;
   // temperature_min_c は, 機体が報告する温度の範囲の下限 (摂氏).
-  optional double temperature_min_c = 9;
+  optional double temperature_min_c = 10;
   // temperature_max_c は, 機体が報告する温度の範囲の上限 (摂氏).
-  optional double temperature_max_c = 10;
+  optional double temperature_max_c = 11;
   // motor_time_s は, モーターが回っていた時間の合計 (秒).
-  optional double motor_time_s = 11;
+  optional double motor_time_s = 12;
 }
 
-// Attitude は, 機体の姿勢 (ラジアン). 正の向きは, 形式ごとの変換関数の説明を参照. 統一した向きは, 自己位置推定とあわせて決める.
-message Attitude {
-  // roll_rad は, ロール角.
-  double roll_rad = 1;
-  // pitch_rad は, ピッチ角.
-  double pitch_rad = 2;
-  // yaw_rad は, ヨー角.
-  double yaw_rad = 3;
+// Quaternion は, 回転を表す単位クォータニオン (長さ 1). ベクトル v を回転させて q v q⁻¹ にする.
+message Quaternion {
+  // x は, x 成分.
+  double x = 1;
+  // y は, y 成分.
+  double y = 2;
+  // z は, z 成分.
+  double z = 3;
+  // w は, 実部.
+  double w = 4;
 }
 
 // Vector3 は, 3 次元のベクトル.
