@@ -328,3 +328,23 @@ func TestBadAddress(t *testing.T) {
 		t.Errorf("default config = %+v, want %+v", got, want)
 	}
 }
+
+// TestCanceledCommand は, 送信前に打ち切られた命令が機体に届かないことを確かめる.
+func TestCanceledCommand(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, call := range []func(context.Context) error{d.Takeoff, d.Land} {
+		if err := call(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("命令の結果 = %v", err)
+		}
+	}
+	// 後続の命令への応答を待ち, 先行する命令が届いていないことを確認する.
+	if err := d.Takeoff(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.Received(), []string{"command", "streamon", "takeoff"}; !slices.Equal(got, want) {
+		t.Errorf("received %q, want %q", got, want)
+	}
+}

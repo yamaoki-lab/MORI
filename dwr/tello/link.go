@@ -75,6 +75,10 @@ func (l *link) retry(ctx context.Context, cmd string, interval time.Duration) er
 func (l *link) request(ctx context.Context, cmd string, urgent bool) error {
 	c := &call{reply: make(chan string, 1), superseded: make(chan struct{})}
 	l.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		l.mu.Unlock()
+		return err
+	}
 	if l.pending != nil && !urgent {
 		l.mu.Unlock()
 		return ErrBusy
