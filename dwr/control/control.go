@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
+	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 )
 
 const (
 	rcTTL             = 512 * time.Millisecond
 	rcInterval        = 1024 * time.Millisecond
+	landInterval      = 1024 * time.Millisecond
 	emergencyInterval = 256 * time.Millisecond
 	emergencyCount    = 4
 )
@@ -20,23 +22,28 @@ const (
 var (
 	// ErrStopped は, Stop の開始後に命令した時のエラー.
 	ErrStopped = errors.New("control: 停止しています")
-	// ErrBusy は, 飛行中か安全コマンドの処理中に新たな離陸を要求した時のエラー.
+	// ErrBusy は, 飛行中や安全コマンドの処理中で, 離陸または着陸を新たに始められない時のエラー.
 	ErrBusy = errors.New("control: 飛行中か安全コマンドの処理中です")
+	// ErrEmergency は, 着陸の途中で緊急停止が割り込んだ時のエラー.
+	ErrEmergency = errors.New("control: 緊急停止が割り込みました")
 )
 
-// Controller は, 接続した Driver 1 台への命令を受け付ける. 各メソッドは並行して呼べる.
-// Driver の Start は呼び出し側が行い, 以後の命令と Stop は Controller を通す.
+// Controller は, Driver 1 台への命令を受け付ける. 各メソッドは並行して呼べる.
+// Driver の Start は呼び出し側が行い, 成功した後の命令と Stop は Controller を通す.
 // Stop した Controller は再利用しない.
 type Controller struct {
 	driver driver.Driver
 
 	// テスト時は newController で時間を短くする.
-	rcTTL, rcInterval, emergencyInterval time.Duration
+	rcTTL, rcInterval, landInterval, emergencyInterval time.Duration
+	isLanded                                           func(*dronev1alpha1.Telemetry) bool
 
 	mu            sync.Mutex
 	stopped       bool
 	active        bool // 離陸を試み, まだ地上にいると判断できない状態.
 	takeoffCancel context.CancelFunc
+	landing       *landing
+	lastLanding   *landing // 応答待ちをやめても, 機体に届いた着陸の結果は状態から判断できる.
 	emergencies   int
 	rc            driver.RC
 	expires       time.Time
@@ -53,14 +60,19 @@ type Controller struct {
 	stopErr  error
 }
 
-// New は, 接続した d への送信ループを作る. 離陸を命じるまでは RC を送らない.
-func New(d driver.Driver) *Controller {
-	return newController(d, rcTTL, rcInterval, emergencyInterval)
+// New は, d への送信ループを作る. Driver の Start より前に作ってもよく, 離陸を命じるまでは RC を送らない.
+// isLanded は, 着陸したかを変換済みのテレメトリから判断する関数. nil なら DefaultLanded を使う.
+// 呼び出し側は telemetry.Convert で変換した状態を ObserveTelemetry に渡す.
+func New(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool) *Controller {
+	return newController(d, isLanded, rcTTL, rcInterval, landInterval, emergencyInterval)
 }
 
-func newController(d driver.Driver, ttl, resend, emergency time.Duration) *Controller {
+func newController(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool, ttl, resend, land, emergency time.Duration) *Controller {
+	if isLanded == nil {
+		isLanded = DefaultLanded
+	}
 	c := &Controller{
-		driver: d, rcTTL: ttl, rcInterval: resend, emergencyInterval: emergency,
+		driver: d, isLanded: isLanded, rcTTL: ttl, rcInterval: resend, landInterval: land, emergencyInterval: emergency,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	c.wg.Go(c.runRC)
@@ -74,7 +86,7 @@ func (c *Controller) Takeoff(ctx context.Context) error {
 		c.mu.Unlock()
 		return ErrStopped
 	}
-	if c.active || c.takeoffCancel != nil || c.emergencies != 0 {
+	if c.active || c.takeoffCancel != nil || c.landing != nil || c.emergencies != 0 {
 		c.mu.Unlock()
 		return ErrBusy
 	}
@@ -84,6 +96,7 @@ func (c *Controller) Takeoff(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	c.takeoffCancel = cancel
+	c.lastLanding = nil
 	c.active = true
 	c.rc = driver.RC{}
 	c.expires = time.Now().Add(c.rcTTL)
@@ -101,7 +114,7 @@ func (c *Controller) Takeoff(ctx context.Context) error {
 	return err
 }
 
-// SendRC は, 飛行中なら新しい操作をすぐ送る. 地上では操作を受け流す.
+// SendRC は, 飛行中なら新しい操作をすぐ送る. 地上と着陸中は操作を受け流す.
 func (c *Controller) SendRC(rc driver.RC) error {
 	c.rcMu.Lock()
 	defer c.rcMu.Unlock()
@@ -110,7 +123,7 @@ func (c *Controller) SendRC(rc driver.RC) error {
 		c.mu.Unlock()
 		return ErrStopped
 	}
-	if !c.active {
+	if !c.active || c.landing != nil {
 		c.mu.Unlock()
 		return nil
 	}
@@ -133,9 +146,13 @@ func (c *Controller) Emergency() error {
 		return ErrStopped
 	}
 	c.active = false
+	c.lastLanding = nil
 	c.notifyRC()
 	if c.takeoffCancel != nil {
 		c.takeoffCancel()
+	}
+	if c.landing != nil {
+		c.landing.cancel(ErrEmergency)
 	}
 	c.emergencies++
 	c.emergencyWG.Add(1)
@@ -165,9 +182,13 @@ func (c *Controller) Stop() error {
 		c.mu.Lock()
 		c.stopped = true
 		c.active = false
+		c.lastLanding = nil
 		close(c.done)
 		if c.takeoffCancel != nil {
 			c.takeoffCancel()
+		}
+		if c.landing != nil {
+			c.landing.cancel(ErrStopped)
 		}
 		c.mu.Unlock()
 		c.emergencyWG.Wait()
