@@ -14,6 +14,9 @@ import (
 // maxNALSize は, 1 つの NAL ユニットの大きさの上限. 開始コードが届かなくなった時に, メモリを消費し続けないようにする.
 const maxNALSize = 4 << 20
 
+// maxAccessUnitSize は, 開始コードも含めた 1 つのアクセスユニットの大きさの上限.
+const maxAccessUnitSize = 4 << 20
+
 // NAL ユニットの種類 (nal_unit_type).
 const (
 	nalSlice    = 1
@@ -169,9 +172,7 @@ func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
 		return
 	case 6, nalSPS, nalPPS, 9, 14, 15, 16, 17, 18:
 		// スライスの後にこれらが来たら, 次のアクセスユニットが始まっている (H.264 7.4.1.2.3).
-		if s.hasSlice {
-			s.endAccessUnit()
-		}
+		s.endAccessUnit()
 	}
 	switch typ {
 	case nalSPS:
@@ -201,9 +202,7 @@ func (s *Splitter) addSlice(nal []byte, at monotime.Time) {
 		return
 	}
 
-	if s.hasSlice {
-		s.endAccessUnit()
-	}
+	s.endAccessUnit()
 	idr := nal[0]&0x1f == nalIDRSlice
 	s.au.Keyframe = idr
 	s.au.Discontinuity = s.lost || (!s.started && !idr) || (!idr && s.skipped(h.frameNum))
@@ -224,6 +223,12 @@ func (s *Splitter) skipped(frameNum uint32) bool {
 }
 
 func (s *Splitter) append(nal []byte, at monotime.Time) {
+	if len(nal) > maxAccessUnitSize-len(s.au.Data)-len(startCode) {
+		// 先頭のスライスを含めて捨て, 次のフレームに欠落を伝える.
+		s.resetAccessUnit()
+		s.lost = true
+		return
+	}
 	s.au.Data = append(append(s.au.Data, startCode...), nal...)
 	s.au.ReceivedAt = at
 }
@@ -235,6 +240,10 @@ func (s *Splitter) endAccessUnit() {
 	}
 	s.au.HasParameterSets = s.hasSPS && s.hasPPS
 	s.out = append(s.out, s.au)
+	s.resetAccessUnit()
+}
+
+func (s *Splitter) resetAccessUnit() {
 	s.au = driver.AccessUnit{}
 	s.hasSlice, s.hasSPS, s.hasPPS = false, false, false
 }
