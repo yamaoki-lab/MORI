@@ -14,8 +14,8 @@ import (
 
 // Driver は, 1 機体分の通信の実体. 1 つの Driver は 1 機体だけを扱う.
 type Driver interface {
-	// Cameras は, この機体のカメラの ID を返す. 映像のトピック /drones/<id>/camera/<cam_id> の cam_id になる.
-	Cameras() []string
+	// Cameras は, この機体のカメラを返す. 返す内容は, Driver を作った後は変わらない.
+	Cameras() []Camera
 
 	// Start は, 機体とつながり, 映像とテレメトリを sink へ渡し始める. 機体が操作を受け付けられる状態になったら戻る.
 	// 渡し始めた後は, Stop まで ctx に関係なく続ける. ctx は, つながるまでの待ちを打ち切るためだけに使う.
@@ -37,7 +37,7 @@ type Driver interface {
 // Sink は, ドライバから映像, テレメトリ, およびつながりの状態を受け取る. サービスが実装する.
 // ドライバは受信の goroutine から呼ぶので, どのメソッドも待たずにすぐ戻る. 並行して呼ばれてもよい.
 type Sink interface {
-	// VideoAccessUnit は, カメラ camera の映像の 1 フレームを受け取る. au.Data は, 呼び出しの後に書き換えない.
+	// VideoAccessUnit は, ID が camera のカメラ映像の 1 フレームを受け取る. au.Data は, 呼び出しの後に書き換えない.
 	VideoAccessUnit(camera string, au AccessUnit)
 	// Telemetry は, 機体が送ってきたままの状態を 1 回分受け取る. t は, 呼び出しの後に書き換えない.
 	// 統一した項目と単位への変換はサービスが telemetry パッケージで行う. ドライバは, payload の形式ごとの変換関数を telemetry パッケージに用意する.
@@ -46,17 +46,25 @@ type Sink interface {
 	Link(state LinkState)
 }
 
-// AccessUnit は, 映像の 1 フレーム (H.264 のアクセスユニット 1 つ). フレーム番号はサービスが付ける.
+// Camera は, 機体のカメラ 1 本.
+type Camera struct {
+	// ID は, 映像のトピック /drones/<id>/camera/<cam_id> の cam_id になる.
+	ID string
+	// Codec は, このカメラの映像の形式.
+	Codec dronev1alpha1.VideoCodec
+}
+
+// AccessUnit は, 映像の 1 フレーム (アクセスユニット 1 つ). フレーム番号はサービスが付ける.
 type AccessUnit struct {
 	// ReceivedAt は, ドライバがこのフレームを受け取り終えた時刻.
 	ReceivedAt monotime.Time
-	// Keyframe は, IDR (他のフレームを参照せずに復号できるフレーム) を含むかどうか.
+	// Keyframe は, 他のフレームを参照せず, このフレームから復号を始められるかどうか.
 	Keyframe bool
-	// HasParameterSets は, SPS と PPS (復号に必要な設定) を含むかどうか.
+	// HasParameterSets は, 復号に必要な設定 (H.264 では SPS と PPS の両方) を含むかどうか.
 	HasParameterSets bool
 	// Discontinuity は, このフレームの直前に失われたデータがあるかどうか.
 	Discontinuity bool
-	// Data は, H.264 の Annex-B 形式のバイト列.
+	// Data は, 映像のバイト列. 並べ方は Camera.Codec で決まる.
 	Data []byte
 }
 
