@@ -217,26 +217,72 @@ func converted(t *testing.T, state string, at monotime.Time) *dronev1alpha1.Tele
 	return tele
 }
 
-func TestDefaultLanded(t *testing.T) {
-	for _, tc := range []struct {
+// observeGround は, 地上で停止した機体の 2 つの状態を motorStopTime だけ空けて渡す.
+func observeGround(t *testing.T, c *Controller) {
+	t.Helper()
+	at := monotime.Now()
+	c.ObserveTelemetry(converted(t, "tof:10;time:12;", at))
+	c.ObserveTelemetry(converted(t, "tof:10;time:12;", at+monotime.Time(motorStopTime)))
+}
+
+func TestLandedCheck(t *testing.T) {
+	const s = monotime.Time(time.Second)
+	type sample struct {
 		state string
+		at    monotime.Time
 		want  bool
-	}{
-		{"h:0;tof:5;time:12;", true},
-		{"h:0;tof:10;", true},
-		{"h:0;tof:11;", false},
-		{"h:10;tof:5;", false},
-		{"h:0;", false},
-		{"tof:5;", false},
-		{"h:0;tof:0;", false},
-		{"h:0;tof:-1;", false},
-	} {
-		if got := DefaultLanded(converted(t, tc.state, monotime.Now())); got != tc.want {
-			t.Errorf("%s = %v, want %v", tc.state, got, tc.want)
-		}
 	}
-	if DefaultLanded(nil) {
-		t.Error("nil を地上と判断しました")
+	for _, tc := range []struct {
+		name    string
+		samples []sample
+	}{
+		// 以下の状態は, 2026-12-22 に Tello EDU 実機が着陸の前後で送ったものに倣っている.
+		{"着地後, h が 0 に戻る前でも着陸と判断する", []sample{
+			{"h:20;tof:33;time:26;", 0, false},
+			{"h:0;tof:10;time:26;", s / 2, false},
+			{"h:-10;tof:10;time:27;", s, false},
+			{"h:40;tof:10;time:27;", 2 * s, false},
+			{"h:50;tof:10;time:27;", 3 * s, true},
+		}},
+		{"離陸コマンドを送った直後の地上の状態では着陸と判断しない", []sample{
+			{"h:0;tof:10;time:0;", 0, false},
+			{"h:0;tof:10;time:0;", 1300 * s / 1000, false},
+			{"h:10;tof:33;time:1;", 1400 * s / 1000, false},
+		}},
+		{"地面までの距離が 10 cm を超える", []sample{
+			{"tof:11;time:5;", 0, false},
+			{"tof:11;time:5;", 2 * s, false},
+		}},
+		{"地面までの距離が正でない", []sample{
+			{"tof:0;time:5;", 0, false},
+			{"tof:0;time:5;", 2 * s, false},
+			{"tof:-1;time:5;", 3 * s, false},
+		}},
+		{"モータの時間がない", []sample{
+			{"tof:10;", 0, false},
+			{"tof:10;", 2 * s, false},
+		}},
+		{"地面までの距離がない", []sample{
+			{"time:5;", 0, false},
+			{"time:5;", 2 * s, false},
+		}},
+		{"順序が入れ替わって届く", []sample{
+			{"tof:10;time:5;", 2 * s, false},
+			{"tof:10;time:5;", 0, false},
+			{"tof:10;time:5;", 4 * s, true},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			landed := NewLandedCheck()
+			if landed(nil) {
+				t.Error("nil を着陸と判断しました")
+			}
+			for _, x := range tc.samples {
+				if got := landed(converted(t, x.state, x.at)); got != x.want {
+					t.Errorf("%s at %v = %v, want %v", x.state, time.Duration(x.at), got, x.want)
+				}
+			}
+		})
 	}
 }
 
@@ -246,18 +292,18 @@ func TestLandTelemetry(t *testing.T) {
 		c := newTestController(d)
 		defer c.Stop()
 		c.Takeoff(t.Context())
-		old := converted(t, "h:0;tof:5;", monotime.Now())
+		old := converted(t, "tof:10;time:0;", monotime.Now())
 		c.ObserveTelemetry(old) // 離陸直後の地上の状態では RC を止めない.
 		time.Sleep(testTTL)
 		checkCommands(t, d, "rc", 1)
 		result := asyncLand(c, t.Context())
 		checkCommands(t, d, "land", 1)
 		c.ObserveTelemetry(old)
-		c.ObserveTelemetry(converted(t, "h:8;tof:5;", monotime.Now()))
-		c.ObserveTelemetry(converted(t, "h:0;", monotime.Now()))
+		c.ObserveTelemetry(converted(t, "tof:10;time:0;", monotime.Now()))
+		c.ObserveTelemetry(converted(t, "tof:10;", monotime.Now()+monotime.Time(motorStopTime)))
 		time.Sleep(testLand)
 		checkCommands(t, d, "land", 2)
-		c.ObserveTelemetry(converted(t, "h:0;tof:5;", monotime.Now()))
+		observeGround(t, c)
 		if err := landResult(t, result); err != nil {
 			t.Fatal(err)
 		}
@@ -278,7 +324,7 @@ func TestCustomLanded(t *testing.T) {
 		defer c.Stop()
 		result := asyncLand(c, t.Context())
 		checkCommands(t, d, "land", 1)
-		c.ObserveTelemetry(converted(t, "h:0;tof:5;", monotime.Now()))
+		observeGround(t, c)
 		time.Sleep(testLand)
 		checkCommands(t, d, "land", 2)
 		c.ObserveTelemetry(converted(t, "bat:42;", monotime.Now()))
@@ -361,7 +407,7 @@ func TestCanceledLandTelemetry(t *testing.T) {
 		if err := landResult(t, result); err != context.Canceled {
 			t.Fatal(err)
 		}
-		c.ObserveTelemetry(converted(t, "h:0;tof:5;", monotime.Now()))
+		observeGround(t, c)
 		count := len(d.commands("rc"))
 		c.SendRC(driver.RC{Forward: 1})
 		time.Sleep(2 * testResend)
