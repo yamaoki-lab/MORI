@@ -1,6 +1,7 @@
-# PR ごとに, supervisor の Go のコードを gofmt, go vet, テストで確かめる.
-# テストは OS に依存しない (コマンドの出力の解析と偽の Manager だけ) ので, Linux の1か所で回す.
+# PR ごとに, supervisor と dwr の Go のコードを gofmt, go vet, テストで確かめる. dwr は .proto の lint と生成物の食い違いも見る.
+# supervisor のテストは OS に依存しない (コマンドの出力の解析と偽の Manager だけ) ので, Linux の 1 か所で回す.
 # macOS 用のファイル (manager_darwin.go) は Linux では組み立てられないので, go vet だけ GOOS=darwin でも見る.
+# dwr は OS ごとのファイルを持たない決まりなので, Windows と macOS は go vet でコンパイルが通るかだけを見る.
 name: CI
 
 on:
@@ -16,30 +17,67 @@ concurrency:
 
 jobs:
   check:
-    # PR の画面と Ruleset に出る確認の名前.
+    # PR の画面と Ruleset に出る確認の名前. Ruleset の必須チェックがこの名前を指すので, モジュールごとにジョブを分けず 1 つにまとめる.
     name: check
     runs-on: ubuntu-latest
     # 止まらなくなった時に, 既定の6時間まで走らせ続けないようにする.
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: supervisor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # 新しい方 (dwr) の Go を入れる. supervisor もこの Go で確かめる.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: supervisor/go.mod # yamaoki-lint:ignore
-          # 依存が無く go.sum も無いので, 依存のキャッシュは使わない.
-          cache: false
+          go-version-file: dwr/go.mod # yamaoki-lint:ignore
+          # supervisor には依存が無く go.sum も無いので, dwr の go.sum だけをキャッシュキーに入れる.
+          cache-dependency-path: |
+            dwr/go.sum
+            dwr/tools/go.sum
       - name: gofmt
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(gofmt -l supervisor dwr)
           if [ -n "$unformatted" ]; then
             echo "gofmt が必要なファイル:"
             echo "$unformatted"
             exit 1
           fi
-      - run: go vet ./...
-      - name: go vet (darwin)
+
+      - name: supervisor go vet
+        working-directory: supervisor
+        run: go vet ./...
+      - name: supervisor go vet (darwin)
+        working-directory: supervisor
         run: GOOS=darwin go vet ./...
-      - run: go test -race ./...
+      - name: supervisor go test
+        working-directory: supervisor
+        run: go test -race ./...
+
+      # buf は tools/go.mod で固定したものを使う. 手元と同じものが走る.
+      - name: dwr buf lint
+        working-directory: dwr
+        run: go tool -modfile=tools/go.mod buf lint
+      - name: dwr buf format
+        working-directory: dwr
+        run: go tool -modfile=tools/go.mod buf format -d --exit-code
+      # Go の生成物はリポジトリに置いているので, 生成し直して .proto と食い違っていないかを確かめる.
+      - name: dwr buf generate
+        working-directory: dwr
+        run: |
+          go tool -modfile=tools/go.mod buf generate
+          changed=$(git status --porcelain gen)
+          if [ -n "$changed" ]; then
+            echo "生成し直すと変わるファイル:"
+            echo "$changed"
+            git diff gen
+            exit 1
+          fi
+      - name: dwr go vet
+        working-directory: dwr
+        run: go vet ./...
+      - name: dwr go vet (windows, darwin)
+        working-directory: dwr
+        run: |
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
+      - name: dwr go test
+        working-directory: dwr
+        run: go test -race ./...

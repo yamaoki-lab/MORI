@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package dwr.drone.v1alpha1;
+
+option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1";
+
+// VideoFrame は, カメラ 1 本の映像の 1 フレーム (H.264 のアクセスユニット 1 つ).
+// HTTP のフレーム配信と MCAP への記録で同じ型を使う.
+// HTTP のフレーム配信では, 1 フレームを 1 メッセージとし, その前にメッセージの長さを 4 バイトのビッグエンディアンで置く.
+message VideoFrame {
+  // frame_seq は, カメラごとに 1 ずつ増えるフレーム番号. 自己位置推定などの外部の処理は, 結果をこの番号で映像と対応させる.
+  // 途中で受け取れなかったフレームがあっても番号は詰めず, discontinuity で示す.
+  uint64 frame_seq = 1;
+  // receive_mono_ns は, dwr がこのフレームを受け取り終えた時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
+  // 人間が読む日時へは, 録画やセッションの開始時に記録した (単調時計, 壁時計) の組から換算する.
+  int64 receive_mono_ns = 2;
+  // keyframe は, このフレームが IDR (他のフレームを参照せずに復号できるフレーム) を含むかどうか.
+  bool keyframe = 3;
+  // has_parameter_sets は, このフレームが SPS と PPS (復号に必要な設定) を含むかどうか.
+  bool has_parameter_sets = 4;
+  // discontinuity は, このフレームの直前に失われたデータがあるかどうか. 受信側は, 次の keyframe まで復号を待つ.
+  bool discontinuity = 5;
+  // data は, H.264 の Annex-B 形式 (各 NAL ユニットの前に開始コードを置く形式) のバイト列.
+  bytes data = 6;
+}

@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package dwr.drone.v1alpha1;
+
+option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1";
+
+// RawTelemetry は, 機体から届いた状態の 1 回分を, 機体が送ってきたバイト列のまま持つ. 記録にはこちらを残す.
+// 統一した項目と単位の Telemetry へは, dwr が形式ごとの変換関数で変換する. 変換を直せば, 過去の記録も直した変換で読める.
+message RawTelemetry {
+  // receive_mono_ns は, dwr がこの状態を受け取った時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
+  int64 receive_mono_ns = 1;
+  // format は, payload の形式の名前 (例: "tello.state"). 同じドライバでも, 仕様の違う形式には別の名前を付ける.
+  string format = 2;
+  // payload の形式のスキーマのバージョン. 形式そのものが変わった時に上げる. 変換関数の不具合を直す時には上げない.
+  uint32 schema_version = 3; // yamaoki-lint:ignore
+  // payload は, 機体が送ってきたバイト列そのもの.
+  bytes payload = 4;
+}
+
+// Telemetry は, 機体の物理的な状態の 1 回分を, 統一した項目と SI の単位 (メートル, 秒, ラジアン) で表したもの. 温度だけは摂氏.
+// RawTelemetry から変換して作る. 機体が報告しない値は持たない (メッセージは未設定, 数値は optional で未設定).
+message Telemetry {
+  // receive_mono_ns は, dwr がこの状態を受け取った時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
+  int64 receive_mono_ns = 1;
+  // attitude は, 機体の姿勢.
+  Attitude attitude = 2;
+  // velocity は, 機体の速度 (m/s). 軸の向きは, 形式ごとの変換関数の説明を参照. 統一した軸は, 自己位置推定とあわせて決める.
+  Vector3 velocity = 3;
+  // acceleration は, 機体の加速度 (m/s²). 軸の向きは velocity と同じ.
+  Vector3 acceleration = 4;
+  // height_m は, 離陸した地点からの高さ (m).
+  optional double height_m = 5;
+  // ground_distance_m は, 距離センサで測った地面までの距離 (m).
+  optional double ground_distance_m = 6;
+  // barometric_altitude_m は, 気圧から求めた高度 (m). 起点は機体による.
+  optional double barometric_altitude_m = 7;
+  // battery_percent は, バッテリーの残量 (0 から 100 の百分率).
+  optional uint32 battery_percent = 8;
+  // temperature_min_c は, 機体が報告する温度の範囲の下限 (摂氏).
+  optional double temperature_min_c = 9;
+  // temperature_max_c は, 機体が報告する温度の範囲の上限 (摂氏).
+  optional double temperature_max_c = 10;
+  // motor_time_s は, モーターが回っていた時間の合計 (秒).
+  optional double motor_time_s = 11;
+}
+
+// Attitude は, 機体の姿勢 (ラジアン). 正の向きは, 形式ごとの変換関数の説明を参照. 統一した向きは, 自己位置推定とあわせて決める.
+message Attitude {
+  // roll_rad は, ロール角.
+  double roll_rad = 1;
+  // pitch_rad は, ピッチ角.
+  double pitch_rad = 2;
+  // yaw_rad は, ヨー角.
+  double yaw_rad = 3;
+}
+
+// Vector3 は, 3 次元のベクトル.
+message Vector3 {
+  // x は, x 成分.
+  double x = 1;
+  // y は, y 成分.
+  double y = 2;
+  // z は, z 成分.
+  double z = 3;
+}
