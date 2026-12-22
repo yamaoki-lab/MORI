@@ -323,7 +323,7 @@ func TestBadAddress(t *testing.T) {
 			t.Errorf("Start with %+v succeeded", cfg)
 		}
 	}
-	want := Config{Addr: DefaultAddr, StateAddr: DefaultStateAddr, VideoAddr: DefaultVideoAddr}
+	want := Config{Addr: DefaultAddr, StateAddr: DefaultStateAddr, VideoAddr: DefaultVideoAddr, VideoPacketSize: DefaultVideoPacketSize}
 	if got := New(Config{}).cfg; got != want {
 		t.Errorf("default config = %+v, want %+v", got, want)
 	}
