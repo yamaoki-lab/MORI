@@ -1,15 +1,60 @@
 package h264
 
-// sliceHeader は, スライスヘッダのうち, 区切りに使う項目.
+// spsInfo は, SPS のうち, スライスヘッダの読み取りと欠落の検出に使う項目.
+type spsInfo struct {
+	// frameNumBits は, frame_num のビット数. 0 なら, SPS をまだ受け取っていないか, 読めなかったことを表す.
+	frameNumBits uint
+	// gapsAllowed は, 欠落が無くても frame_num が飛んでよい映像かどうか.
+	gapsAllowed bool
+}
+
+// sliceHeader は, スライスヘッダのうち, 区切りと欠落の検出に使う項目.
 type sliceHeader struct {
 	// firstMB は, スライスの先頭のマクロブロックの番号. 0 なら, フレームの先頭のスライス.
 	firstMB uint32
+	// frameNum は, フレーム番号. SPS を読めていない時は 0.
+	frameNum uint32
+}
+
+// parseSPS は, SPS から必要な項目を読む (H.264 7.3.2.1.1). 読めなければゼロ値を返す.
+func parseSPS(nal []byte) spsInfo {
+	r := newBitReader(nal)
+	codecProfile := r.bits(8)
+	r.bits(16) // constraint_set_flag と level_idc.
+	r.ue()     // seq_parameter_set_id.
+	switch codecProfile {
+	case 66, 77, 88:
+	default:
+		// High 以上のプロファイルは, この後に並ぶ項目が違う. 低遅延の機体では使われないので読まない.
+		return spsInfo{}
+	}
+	info := spsInfo{frameNumBits: uint(r.ue()) + 4}
+	switch r.ue() { // pic_order_cnt_type.
+	case 0:
+		r.ue()
+	case 1:
+		r.bits(1)
+		r.ue() // se(v) も, 読み飛ばすだけなら ue(v) と同じ長さ.
+		r.ue()
+		for n := r.ue(); n > 0 && !r.failed; n-- {
+			r.ue()
+		}
+	}
+	r.ue() // max_num_ref_frames.
+	info.gapsAllowed = r.bits(1) == 1
+	if r.failed || info.frameNumBits > 16 {
+		return spsInfo{}
+	}
+	return info
 }
 
 // parseSliceHeader は, スライスヘッダの先頭の項目を読む (H.264 7.3.3). 途中で終わっていれば false を返す.
-func parseSliceHeader(nal []byte) (sliceHeader, bool) {
+func parseSliceHeader(nal []byte, sps spsInfo) (sliceHeader, bool) {
 	r := newBitReader(nal)
 	h := sliceHeader{firstMB: r.ue()}
+	r.ue() // slice_type.
+	r.ue() // pic_parameter_set_id.
+	h.frameNum = r.bits(sps.frameNumBits)
 	return h, !r.failed
 }
 
