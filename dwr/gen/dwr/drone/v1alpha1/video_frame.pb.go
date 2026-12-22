@@ -86,7 +86,7 @@ type VideoFrame struct {
 	Keyframe bool `protobuf:"varint,3,opt,name=keyframe,proto3" json:"keyframe,omitempty"`
 	// has_parameter_sets は, このフレームが復号に必要な設定を含むかどうか. H.264 では SPS と PPS の両方.
 	HasParameterSets bool `protobuf:"varint,4,opt,name=has_parameter_sets,json=hasParameterSets,proto3" json:"has_parameter_sets,omitempty"`
-	// discontinuity は, このフレームの直前に失われたデータがあるかどうか. 受信側は, 次の keyframe まで復号を待つ.
+	// discontinuity は, このフレームの直前に失われたデータがあるかどうか. このフレームが keyframe であれば, このフレームから復号を始めてよい. それ以外では, 受信側は次の keyframe まで復号を待つ.
 	Discontinuity bool `protobuf:"varint,5,opt,name=discontinuity,proto3" json:"discontinuity,omitempty"`
 	// data は, 映像のバイト列. 並べ方は, カメラの映像の形式 (VideoCodec) で決まる. 同じカメラでは形式が変わらないので, フレームには入れない.
 	Data          []byte `protobuf:"bytes,6,opt,name=data,proto3" json:"data,omitempty"`

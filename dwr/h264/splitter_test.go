@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
@@ -241,6 +242,35 @@ func TestLoss(t *testing.T) {
 	}
 }
 
+// TestLostPacketPrefix は, 開始コードだけが失われたパケットの残りから欠落を見つけることを確かめる.
+func TestLostPacketPrefix(t *testing.T) {
+	const size = 32
+	for _, garbage := range [][][]byte{
+		{{0xbd}},
+		{{0xbd, 0, 0}},
+		{bytes.Repeat([]byte{0xbd}, size), {0xbd, 0, 0}},
+	} {
+		s := NewSplitter(size)
+		s.Push(withStartCode(sps(baseline)), 1)
+		idr := s.Push(withStartCode(slice(nalIDRSlice, 0, 0)), 2)
+		if len(idr) != 1 || idr[0].Discontinuity {
+			t.Fatal("先頭の IDR に誤った印が付きました")
+		}
+		for _, packet := range garbage {
+			if got := s.Push(packet, 3); len(got) != 0 {
+				t.Fatal("開始コードの無いパケットからフレームが返りました")
+			}
+		}
+		for i := uint32(1); i <= 2; i++ {
+			frame := withStartCode(slice(nalSlice, 0, i))
+			got := s.Push(frame, monotime.Time(3+i))
+			if len(got) != 1 || got[0].Discontinuity != (i == 1) || !bytes.Equal(got[0].Data, frame) {
+				t.Errorf("残ったデータ %x, frame_num = %d: 欠落の印またはフレームのデータが正しくありません", garbage, i)
+			}
+		}
+	}
+}
+
 // TestFrameNum は, frame_num の飛びだけから欠落を見つけることを, 作成した NAL ユニットで確かめる.
 func TestFrameNum(t *testing.T) {
 	idr := slice(nalIDRSlice, 0, 0)
@@ -257,6 +287,12 @@ func TestFrameNum(t *testing.T) {
 	}{
 		{"in order", [][]byte{sps(baseline), idr, p(1), p(2), p(3)}, "...."},
 		{"skipped", [][]byte{sps(baseline), idr, p(1), p(3), p(4)}, "..x."},
+		{"Main codec profile", [][]byte{sps("01001101" + baseline[8:]), idr, p(1), p(3)}, "..x"},
+		{"Extended codec profile", [][]byte{sps("01011000" + baseline[8:]), idr, p(1), p(3)}, "..x"},
+		{"skipped at wrap", [][]byte{sps(baseline), idr, p(14), p(0), p(1)}, ".xx."},
+		{"repeated reference frame", [][]byte{sps(baseline), idr, p(1), p(1), p(2)}, "..x."},
+		{"nal_ref_idc = 1", [][]byte{sps(baseline), idr, append([]byte{0x21}, p(1)[1:]...), p(2)}, "..."},
+		{"cut frame_num", [][]byte{sps(baseline), idr, p(1)[:2], p(1), p(2)}, ".x."},
 		{"wraps around", [][]byte{sps(baseline), idr, p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10), p(11), p(12), p(13), p(14), p(15), p(0), p(1)}, strings.Repeat(".", 18)},
 		{"non-reference frames", [][]byte{sps(baseline), idr, nonRef(1), nonRef(1), p(1), p(2)}, "....."},
 		{"new IDR", [][]byte{sps(baseline), idr, p(1), p(2), idr, p(1)}, "....."},
@@ -365,6 +401,34 @@ func TestParseSPS(t *testing.T) {
 	}
 }
 
+func TestParseSPSHugePOCCycle(t *testing.T) {
+	// num_ref_frames_in_pic_order_cnt_cycle の値だけが大きく, offset_for_ref_frame が無い.
+	nal := sps("01000010" + "0000000000011110" + "1" + "1" + "010" + "0" + "1" + "1" + ue(1<<30))
+	done := make(chan spsInfo, 1)
+	go func() {
+		done <- parseSPS(nal)
+	}()
+	select {
+	case got := <-done:
+		if got != (spsInfo{}) {
+			t.Fatalf("壊れた SPS を読めてしまいました: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("壊れた SPS の読み取りが終わりません")
+	}
+}
+
+func TestParseSliceHeaderFrameNum(t *testing.T) {
+	nal := slice(nalSlice, 0, 13)
+	info := spsInfo{frameNumBits: 4}
+	if got, ok := parseSliceHeader(nal, info); !ok || got.firstMB != 0 || got.frameNum != 13 {
+		t.Fatalf("スライスヘッダの内容が正しくありません: %+v, %v", got, ok)
+	}
+	if _, ok := parseSliceHeader(nal[:2], info); ok {
+		t.Fatal("frame_num の途中で切れたスライスヘッダを読めてしまいました")
+	}
+}
+
 func TestParseSliceHeader(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -377,7 +441,7 @@ func TestParseSliceHeader(t *testing.T) {
 		// 00 00 の後に 03 が挟まる.
 		{"escaped", slice(nalSlice, 1<<23-1, 0), 1<<23 - 1, true},
 		{"cut", slice(nalSlice, 400, 0)[:3], 0, false},
-		{"too many zeros", append([]byte{0x41}, bytes.Repeat([]byte{0, 0, 3}, 4)...), 0, false},
+		{"too many zeros", append(append([]byte{0x41}, bytes.Repeat([]byte{0, 0, 3}, 4)...), 0xff, 0xff, 0xff), 0, false},
 	} {
 		h, ok := parseSliceHeader(tt.nal, spsInfo{})
 		if ok != tt.ok || ok && h.firstMB != tt.want {
