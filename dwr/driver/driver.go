@@ -13,6 +13,7 @@ import (
 )
 
 // Driver は, 1 機体分の通信の実体. 1 つの Driver は 1 機体だけを扱う.
+// 命令は並行して呼ばれてもよい. 応答を待つ命令は, 送信直前に ctx が終了していれば送らず, 応答待ちの間に ctx が終了したら待つのをやめる.
 type Driver interface {
 	// Cameras は, この機体のカメラを返す. 返す内容は, Driver を作った後は変わらない.
 	Cameras() []Camera
@@ -26,7 +27,7 @@ type Driver interface {
 
 	// Takeoff は, 離陸を命じ, 機体が受け付けたら戻る.
 	Takeoff(ctx context.Context) error
-	// Land は, 着陸を命じ, 機体が受け付けたら戻る.
+	// Land は, 着陸を命じ, 機体が受け付けたら戻る. 応答を待つ他の命令の後ろには並ばない.
 	Land(ctx context.Context) error
 	// Emergency は, モーターを即座に止める. 応答を待つ他の命令の後ろには並ばない.
 	Emergency() error
