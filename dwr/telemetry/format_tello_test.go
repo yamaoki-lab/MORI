@@ -17,13 +17,14 @@ func TestConvertTello(t *testing.T) {
 		want    *dronev1alpha1.Telemetry
 	}{
 		{
-			// 軸を確認していない速度は, 未設定のままにする.
 			name: "全ての項目",
 			payload: "mid:-1;x:-100;y:-100;z:-100;mpry:0,0,0;pitch:3;roll:-2;yaw:90;vgx:1;vgy:-2;vgz:3;" +
 				"templ:60;temph:63;tof:85;h:-20;bat:87;baro:123.45;time:12;agx:-7.00;agy:1.00;agz:-999.00;\r\n",
 			want: &dronev1alpha1.Telemetry{
 				Attitude:            telloAttitude(3, -2, 90),
 				Acceleration:        &dronev1alpha1.Vector3{X: -1 * g, Y: 999 * g, Z: -7 * g},
+				VelocityLocal:       &dronev1alpha1.Vector3{X: -0.2, Y: 0.3, Z: -0.1},
+				VelocityBody:        velocityBody(telloAttitude(3, -2, 90), [3]float64{-0.2, 0.3, -0.1}),
 				HeightM:             proto.Float64(-0.2),
 				GroundDistanceM:     proto.Float64(0.85),
 				BarometricAltitudeM: proto.Float64(123.45),
@@ -40,8 +41,13 @@ func TestConvertTello(t *testing.T) {
 		},
 		{
 			name:    "姿勢と加速度は 3 つ揃った時だけ",
-			payload: "pitch:1;roll:2;agx:1.00;agz:-1000.00;",
+			payload: "pitch:1;roll:2;agx:1.00;agz:-1000.00;vgx:1;vgy:2;",
 			want:    &dronev1alpha1.Telemetry{},
+		},
+		{
+			name:    "姿勢が無ければ機体軸の速度は未設定",
+			payload: "vgx:1;vgy:2;vgz:3;",
+			want:    &dronev1alpha1.Telemetry{VelocityLocal: &dronev1alpha1.Vector3{X: 0.2, Y: 0.3, Z: -0.1}},
 		},
 		{
 			name:    "知らない項目",
@@ -55,6 +61,12 @@ func TestConvertTello(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.want.ReceiveMonoNs = 42
+			// 機体軸の速度は異なる計算から得られるため, 許容誤差を設けて比較する.
+			gb, wb := got.GetVelocityBody(), tt.want.GetVelocityBody()
+			if !near([3]float64{gb.GetX(), gb.GetY(), gb.GetZ()}, [3]float64{wb.GetX(), wb.GetY(), wb.GetZ()}) || (gb == nil) != (wb == nil) {
+				t.Errorf("velocity_body = %v, want %v", gb, wb)
+			}
+			got.VelocityBody, tt.want.VelocityBody = nil, nil
 			if !proto.Equal(got, tt.want) {
 				t.Errorf("Convert = %v, want %v", got, tt.want)
 			}
@@ -64,7 +76,7 @@ func TestConvertTello(t *testing.T) {
 
 func TestConvertTelloBrokenPayload(t *testing.T) {
 	for _, payload := range []string{"ok", "bat:87;h", "h:;", "h:1.5;", "tof:NaN;", "templ:x;", "temph:x;", "time:x;", "bat:-1;", "bat:101;",
-		"pitch:1.5;", "roll:x;", "yaw:;", "agx:x;", "agy:NaN;", "agz:Inf;", "baro:-Inf;", "baro:x;"} {
+		"pitch:1.5;", "vgx:0.5;", "vgy:x;", "vgz:;", "roll:x;", "yaw:;", "agx:x;", "agy:NaN;", "agz:Inf;", "baro:-Inf;", "baro:x;"} {
 		if got, err := Convert(Raw(FormatTello, 0, []byte(payload))); err == nil {
 			t.Errorf("Convert(%q) = %v, want an error", payload, got)
 		}
@@ -159,21 +171,6 @@ func TestTelloAttitudeAngles(t *testing.T) {
 	}
 }
 
-// rotate は q v q⁻¹ を返す.
-func rotate(q *dronev1alpha1.Quaternion, v [3]float64) [3]float64 {
-	u := [3]float64{q.GetX(), q.GetY(), q.GetZ()}
-	w := q.GetW()
-	cross := func(a, b [3]float64) [3]float64 {
-		return [3]float64{a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]}
-	}
-	t := cross(u, v)
-	for i := range t {
-		t[i] *= 2
-	}
-	c := cross(u, t)
-	return [3]float64{v[0] + w*t[0] + c[0], v[1] + w*t[1] + c[1], v[2] + w*t[2] + c[2]}
-}
-
 func near(a, b [3]float64) bool {
 	for i := range a {
 		if math.Abs(a[i]-b[i]) > 1e-9 {
@@ -181,4 +178,69 @@ func near(a, b [3]float64) bool {
 		}
 	}
 	return true
+}
+
+// TestConvertTelloVelocity は, 電源投入時の機首方位から旋回した後に実機が飛行中に返した値を使用する.
+func TestConvertTelloVelocity(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		payload     string
+		local, body [3]float64
+	}{
+		{
+			// ドローンは -87 を向いて前へ移動中に vgy:1 を返した.
+			name:    "左を向いて前へ",
+			payload: "pitch:0;roll:0;yaw:-90;vgx:0;vgy:1;vgz:0;",
+			local:   [3]float64{0.1, 0, 0},
+			body:    [3]float64{0, 0, 0.1},
+		},
+		{
+			// ドローンは 177 を向いて前へ移動中に vgx:1 を返した.
+			name:    "後ろを向いて前へ",
+			payload: "pitch:0;roll:0;yaw:180;vgx:1;vgy:0;vgz:0;",
+			local:   [3]float64{0, 0, -0.1},
+			body:    [3]float64{0, 0, 0.1},
+		},
+		{
+			// ドローンは 177 を向いて右へ移動中に vgy:2 を返した.
+			name:    "後ろを向いて右へ",
+			payload: "pitch:0;roll:0;yaw:180;vgx:0;vgy:2;vgz:0;",
+			local:   [3]float64{0.2, 0, 0},
+			body:    [3]float64{-0.2, 0, 0},
+		},
+		{
+			// ドローンは離陸時に約 0.55 m/s で上昇中に vgz:6 を, 着陸中に vgz:-5 を返した.
+			name:    "上昇",
+			payload: "pitch:0;roll:0;yaw:30;vgx:0;vgy:0;vgz:6;",
+			local:   [3]float64{0, 0.6, 0},
+			body:    [3]float64{0, 0.6, 0},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Convert(Raw(FormatTello, 0, []byte(tt.payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, b := got.GetVelocityLocal(), got.GetVelocityBody()
+			if local := [3]float64{l.GetX(), l.GetY(), l.GetZ()}; !near(local, tt.local) {
+				t.Errorf("velocity_local = %v, want %v", local, tt.local)
+			}
+			if body := [3]float64{b.GetX(), b.GetY(), b.GetZ()}; !near(body, tt.body) {
+				t.Errorf("velocity_body = %v, want %v", body, tt.body)
+			}
+		})
+	}
+}
+
+// velocityBody は, テスト対象のコードを検証するため rotate(q⁻¹, ·) を使わずに計算した q⁻¹ v q を返す.
+func velocityBody(q *dronev1alpha1.Quaternion, v [3]float64) *dronev1alpha1.Vector3 {
+	// q⁻¹ v q の i 番目の座標は, v と rotate(q, e_i) の内積である.
+	var b [3]float64
+	for i := range 3 {
+		var e [3]float64
+		e[i] = 1
+		r := rotate(q, e)
+		b[i] = r[0]*v[0] + r[1]*v[1] + r[2]*v[2]
+	}
+	return &dronev1alpha1.Vector3{X: b[0], Y: b[1], Z: b[2]}
 }
