@@ -48,6 +48,13 @@ func TestLandRetry(t *testing.T) {
 				t.Errorf("着陸の送出時刻 = %v", got)
 			}
 		}
+		// ok が返っても, 着陸の確証が無ければ再送する.
+		time.Sleep(testLand)
+		checkCommands(t, d, "land", 4)
+		if c.LastLandAck() == 0 {
+			t.Fatal("着陸への応答が記録されませんでした")
+		}
+		observeGround(t, c)
 		if err := landResult(t, result); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +67,7 @@ func TestLandRetry(t *testing.T) {
 		c.SendRC(driver.RC{Up: 1})
 		time.Sleep(3 * testResend)
 		checkCommands(t, d, "rc", len(rc))
-		checkCommands(t, d, "land", 3)
+		checkCommands(t, d, "land", 4)
 	})
 }
 
@@ -108,7 +115,16 @@ func TestSafetyInterrupt(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				if name == "land" {
-					result <- c.Land(ctx)
+					land, err := c.BeginLand(ctx)
+					if err != nil {
+						result <- err
+						return
+					}
+					for len(d.commands("land")) == 0 && ctx.Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+					observeGround(t, c)
+					result <- <-land
 				} else {
 					result <- c.Emergency()
 				}

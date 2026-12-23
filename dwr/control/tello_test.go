@@ -29,7 +29,13 @@ func TestTelloControl(t *testing.T) {
 	}
 	s.Wait(t, "rc 0 50 0 0", 1)
 	s.Script("land", "")
-	if err := c.Land(ctx); err != nil {
+	land, err := c.BeginLand(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Wait(t, "land", 2)
+	observeGround(t, c)
+	if err := <-land; err != nil {
 		t.Fatal(err)
 	}
 	if s.Flying() {
