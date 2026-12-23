@@ -19,6 +19,7 @@ type Server struct {
 	mu       sync.Mutex
 	client   netip.AddrPort
 	sdk      bool
+	flying   bool
 	received []string
 	replies  map[string][]string
 }
@@ -57,6 +58,13 @@ func (s *Server) Send(reply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conn.WriteToUDPAddrPort([]byte(reply), s.client)
+}
+
+// Flying は, 離陸しているかどうかを返す.
+func (s *Server) Flying() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flying
 }
 
 // Received は, 受け取ったコマンドを順に返す. 応答しなかったものも含む.
@@ -114,5 +122,17 @@ func (s *Server) handle(cmd string) string {
 	if !s.sdk || strings.HasPrefix(cmd, "rc ") {
 		return ""
 	}
-	return "unknown command: " + cmd
+	switch cmd {
+	case "takeoff", "land":
+		if s.flying == (cmd == "takeoff") {
+			return "error"
+		}
+		s.flying = !s.flying
+		return "ok"
+	case "emergency":
+		s.flying = false
+		return "ok"
+	default:
+		return "unknown command: " + cmd
+	}
 }

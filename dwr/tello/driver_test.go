@@ -42,17 +42,24 @@ func async(t *testing.T, f func() error) (wait func() error) {
 	}
 }
 
-func TestStartAndSendRC(t *testing.T) {
+func TestFlight(t *testing.T) {
 	s := tellotest.NewServer(t)
 	d := startDriver(t, s)
 	if err := d.Start(t.Context(), nil); err == nil {
 		t.Error("second Start succeeded")
 	}
+	if err := d.Takeoff(t.Context()); err != nil || !s.Flying() {
+		t.Fatalf("Takeoff = %v, flying = %v", err, s.Flying())
+	}
 	if err := d.SendRC(driver.RC{Right: 0.1, Forward: -0.2, Up: 0.3, Yaw: -0.4}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait(t, "rc 10 -20 30 -40", 1)
-	if got, want := s.Received(), []string{"command", "rc 10 -20 30 -40"}; !slices.Equal(got, want) {
+	if err := d.Land(t.Context()); err != nil || s.Flying() {
+		t.Fatalf("Land = %v, flying = %v", err, s.Flying())
+	}
+	want := []string{"command", "takeoff", "rc 10 -20 30 -40", "land"}
+	if got := s.Received(); !slices.Equal(got, want) {
 		t.Errorf("received %q, want %q", got, want)
 	}
 }
@@ -128,6 +135,106 @@ func TestStopWhileStarting(t *testing.T) {
 	}
 }
 
+func TestReplyError(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	s.Script("takeoff", "error Motor stop\r\n")
+	err := d.Takeoff(t.Context())
+	var re *ReplyError
+	if !errors.As(err, &re) || re.Command != "takeoff" || re.Reply != "error Motor stop" {
+		t.Errorf("Takeoff = %v, want a ReplyError", err)
+	}
+	// 失敗した命令は, 次の命令を妨げない.
+	if err := d.Takeoff(t.Context()); err != nil {
+		t.Errorf("second Takeoff = %v", err)
+	}
+}
+
+// TestBusy は, 応答を待っている間に来た離陸が, 後で実行されずに断られることを確かめる.
+func TestBusy(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	s.Script("takeoff", "")
+	first := async(t, func() error { return d.Takeoff(t.Context()) })
+	s.Wait(t, "takeoff", 1)
+	if err := d.Takeoff(t.Context()); !errors.Is(err, ErrBusy) {
+		t.Errorf("second Takeoff = %v, want ErrBusy", err)
+	}
+	s.Send("ok")
+	if err := first(); err != nil {
+		t.Errorf("first Takeoff = %v", err)
+	}
+	if got, want := s.Received(), []string{"command", "takeoff"}; !slices.Equal(got, want) {
+		t.Errorf("received %q, want %q", got, want)
+	}
+}
+
+// TestInterrupt は, 応答待ちの離陸の完了を待たずに, 着陸と緊急停止が送られることを確かめる.
+func TestInterrupt(t *testing.T) {
+	for _, tt := range []struct {
+		cmd  string
+		call func(*Driver) error
+	}{
+		{"land", func(d *Driver) error { return d.Land(context.Background()) }},
+		{"emergency", (*Driver).Emergency},
+	} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			s := tellotest.NewServer(t)
+			d := startDriver(t, s)
+			s.Script("takeoff", "")
+			s.Script("land", "ok")
+			takeoff := async(t, func() error { return d.Takeoff(t.Context()) })
+			s.Wait(t, "takeoff", 1)
+			if err := async(t, func() error { return tt.call(d) })(); err != nil {
+				t.Errorf("%s = %v", tt.cmd, err)
+			}
+			s.Wait(t, tt.cmd, 1)
+			if err := takeoff(); !errors.Is(err, ErrSuperseded) {
+				t.Errorf("Takeoff = %v, want ErrSuperseded", err)
+			}
+			if err := d.Takeoff(t.Context()); err != nil {
+				t.Errorf("Takeoff after %s = %v", tt.cmd, err)
+			}
+		})
+	}
+}
+
+// TestLateReply は, 待つのをやめた命令の応答が遅れて届いても, 次の命令の応答として扱われないことを確かめる.
+func TestLateReply(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	s.Script("takeoff", "", "error")
+	ctx, cancel := context.WithCancel(t.Context())
+	takeoff := async(t, func() error { return d.Takeoff(ctx) })
+	s.Wait(t, "takeoff", 1)
+	cancel()
+	if err := takeoff(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Takeoff = %v, want Canceled", err)
+	}
+	s.Send("ok")
+	time.Sleep(20 * time.Millisecond) // 遅れた応答が届くのを待つ.
+	var re *ReplyError
+	if err := d.Takeoff(t.Context()); !errors.As(err, &re) {
+		t.Errorf("second Takeoff = %v, want its own ReplyError", err)
+	}
+}
+
+// TestExtraReplies は, 1 つの命令に応答が続けて届いても, 受信が止まらないことを確かめる.
+func TestExtraReplies(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	l := d.current()
+	l.mu.Lock()
+	l.pending = &call{reply: make(chan string, 1), superseded: make(chan struct{})}
+	l.mu.Unlock()
+	s.Send("ok")
+	s.Send("ok")
+	time.Sleep(20 * time.Millisecond) // 2 つとも届くのを待つ.
+	if err := async(t, d.Emergency)(); err != nil {
+		t.Errorf("Emergency = %v", err)
+	}
+}
+
 // TestForeignSender は, 機体ではない相手からの応答を無視することを確かめる.
 func TestForeignSender(t *testing.T) {
 	s := tellotest.NewServer(t)
@@ -154,7 +261,7 @@ func TestForeignSender(t *testing.T) {
 	}
 }
 
-// TestStop は, Stop が固定したポートを解放し, 同じポートで何度でもつなぎ直せることを確かめる.
+// TestStop は, Stop が応答待ちの命令を終わらせ, 固定したポートを解放することを確かめる.
 func TestStop(t *testing.T) {
 	s := tellotest.NewServer(t)
 	free, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -165,7 +272,7 @@ func TestStop(t *testing.T) {
 	free.Close()
 
 	d := New(Config{Addr: s.Addr(), LocalAddr: local})
-	for range 3 {
+	for i := range 3 {
 		if err := d.Start(t.Context(), nil); err != nil {
 			t.Fatal(err)
 		}
@@ -173,6 +280,9 @@ func TestStop(t *testing.T) {
 			t.Errorf("local address = %s, want %s", got, local)
 		}
 		l := d.current()
+		s.Script("land", "")
+		land := async(t, func() error { return d.Land(context.Background()) })
+		s.Wait(t, "land", i+1)
 		if err := async(t, d.Stop)(); err != nil {
 			t.Errorf("Stop = %v", err)
 		}
@@ -181,15 +291,20 @@ func TestStop(t *testing.T) {
 		default:
 			t.Error("Stop returned before the receiver ended")
 		}
-		if err := l.send("command"); !errors.Is(err, ErrNotStarted) {
+		if err := l.send("land"); !errors.Is(err, ErrNotStarted) {
 			t.Errorf("send after Stop = %v, want ErrNotStarted", err)
+		}
+		if err := land(); !errors.Is(err, ErrNotStarted) {
+			t.Errorf("Land = %v, want ErrNotStarted", err)
 		}
 		if err := d.Stop(); err != nil {
 			t.Errorf("second Stop = %v", err)
 		}
 	}
-	if err := d.SendRC(driver.RC{}); !errors.Is(err, ErrNotStarted) {
-		t.Errorf("SendRC after Stop = %v, want ErrNotStarted", err)
+	for name, err := range map[string]error{"Emergency": d.Emergency(), "SendRC": d.SendRC(driver.RC{}), "Land": d.Land(t.Context())} {
+		if !errors.Is(err, ErrNotStarted) {
+			t.Errorf("%s after Stop = %v, want ErrNotStarted", name, err)
+		}
 	}
 }
 
