@@ -95,32 +95,38 @@ func (x *RawTelemetry) GetPayload() []byte {
 	return nil
 }
 
-// Telemetry は, 機体の物理的な状態の 1 回分を, 統一した項目と SI の単位 (メートル, 秒, ラジアン) で表したもの. 温度だけは摂氏.
-// RawTelemetry から変換して作る. 機体が報告しない値は持たない (メッセージは未設定, 数値は optional で未設定).
+// Telemetry は, 機体の 1 回分の物理的な状態を, 統一した項目と SI の単位 (メートル, 秒) で表したもの. 温度だけは摂氏.
+// RawTelemetry から変換して作る. 機体が報告しない値は持たず, 他の項目から計算して埋めることもしない (メッセージは未設定, 数値は optional で未設定).
+//
+// 軸は, どちらも右手系とする.
+// 機体軸は, +X が左, +Y が上, +Z が前.
+// 機体ローカル空間の軸は, +Y が真上 (重力の反対向き). 水平方向の基準は機体によって異なるので, サンプルごとではなく機体の情報に持たせる.
 type Telemetry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// receive_mono_ns は, dwr がこの状態を受け取った時刻. dwr のプロセスで共通の単調時計の値 (ナノ秒) で, 起点に意味は無い.
 	ReceiveMonoNs int64 `protobuf:"varint,1,opt,name=receive_mono_ns,json=receiveMonoNs,proto3" json:"receive_mono_ns,omitempty"`
-	// attitude は, 機体の姿勢.
-	Attitude *Attitude `protobuf:"bytes,2,opt,name=attitude,proto3" json:"attitude,omitempty"`
-	// velocity は, 機体の速度 (m/s). 軸の向きは, 形式ごとの変換関数の説明を参照. 統一した軸は, 自己位置推定とあわせて決める.
-	Velocity *Vector3 `protobuf:"bytes,3,opt,name=velocity,proto3" json:"velocity,omitempty"`
-	// acceleration は, 機体の加速度 (m/s²). 軸の向きは velocity と同じ.
-	Acceleration *Vector3 `protobuf:"bytes,4,opt,name=acceleration,proto3" json:"acceleration,omitempty"`
+	// attitude は, 機体の姿勢. 機体軸で表したベクトルを, 機体ローカル空間の軸へ回す回転.
+	Attitude *Quaternion `protobuf:"bytes,2,opt,name=attitude,proto3" json:"attitude,omitempty"`
+	// velocity_body は, 機体軸で表した速度 (m/s).
+	VelocityBody *Vector3 `protobuf:"bytes,3,opt,name=velocity_body,json=velocityBody,proto3" json:"velocity_body,omitempty"`
+	// velocity_local は, 機体ローカル空間の軸で表した速度 (m/s). 空間は attitude と同じ.
+	VelocityLocal *Vector3 `protobuf:"bytes,4,opt,name=velocity_local,json=velocityLocal,proto3" json:"velocity_local,omitempty"`
+	// acceleration は, 機体軸で表した固有加速度 (m/s²). センサの測定値のままで, 重力を含む. 水平に静止している時は, +Y の向きに約 9.8 になる.
+	Acceleration *Vector3 `protobuf:"bytes,5,opt,name=acceleration,proto3" json:"acceleration,omitempty"`
 	// height_m は, 離陸した地点からの高さ (m).
-	HeightM *float64 `protobuf:"fixed64,5,opt,name=height_m,json=heightM,proto3,oneof" json:"height_m,omitempty"`
+	HeightM *float64 `protobuf:"fixed64,6,opt,name=height_m,json=heightM,proto3,oneof" json:"height_m,omitempty"`
 	// ground_distance_m は, 距離センサで測った地面までの距離 (m).
-	GroundDistanceM *float64 `protobuf:"fixed64,6,opt,name=ground_distance_m,json=groundDistanceM,proto3,oneof" json:"ground_distance_m,omitempty"`
+	GroundDistanceM *float64 `protobuf:"fixed64,7,opt,name=ground_distance_m,json=groundDistanceM,proto3,oneof" json:"ground_distance_m,omitempty"`
 	// barometric_altitude_m は, 気圧から求めた高度 (m). 起点は機体による.
-	BarometricAltitudeM *float64 `protobuf:"fixed64,7,opt,name=barometric_altitude_m,json=barometricAltitudeM,proto3,oneof" json:"barometric_altitude_m,omitempty"`
+	BarometricAltitudeM *float64 `protobuf:"fixed64,8,opt,name=barometric_altitude_m,json=barometricAltitudeM,proto3,oneof" json:"barometric_altitude_m,omitempty"`
 	// battery_percent は, バッテリーの残量 (0 から 100 の百分率).
-	BatteryPercent *uint32 `protobuf:"varint,8,opt,name=battery_percent,json=batteryPercent,proto3,oneof" json:"battery_percent,omitempty"`
+	BatteryPercent *uint32 `protobuf:"varint,9,opt,name=battery_percent,json=batteryPercent,proto3,oneof" json:"battery_percent,omitempty"`
 	// temperature_min_c は, 機体が報告する温度の範囲の下限 (摂氏).
-	TemperatureMinC *float64 `protobuf:"fixed64,9,opt,name=temperature_min_c,json=temperatureMinC,proto3,oneof" json:"temperature_min_c,omitempty"`
+	TemperatureMinC *float64 `protobuf:"fixed64,10,opt,name=temperature_min_c,json=temperatureMinC,proto3,oneof" json:"temperature_min_c,omitempty"`
 	// temperature_max_c は, 機体が報告する温度の範囲の上限 (摂氏).
-	TemperatureMaxC *float64 `protobuf:"fixed64,10,opt,name=temperature_max_c,json=temperatureMaxC,proto3,oneof" json:"temperature_max_c,omitempty"`
+	TemperatureMaxC *float64 `protobuf:"fixed64,11,opt,name=temperature_max_c,json=temperatureMaxC,proto3,oneof" json:"temperature_max_c,omitempty"`
 	// motor_time_s は, モーターが回っていた時間の合計 (秒).
-	MotorTimeS    *float64 `protobuf:"fixed64,11,opt,name=motor_time_s,json=motorTimeS,proto3,oneof" json:"motor_time_s,omitempty"`
+	MotorTimeS    *float64 `protobuf:"fixed64,12,opt,name=motor_time_s,json=motorTimeS,proto3,oneof" json:"motor_time_s,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -162,16 +168,23 @@ func (x *Telemetry) GetReceiveMonoNs() int64 {
 	return 0
 }
 
-func (x *Telemetry) GetAttitude() *Attitude {
+func (x *Telemetry) GetAttitude() *Quaternion {
 	if x != nil {
 		return x.Attitude
 	}
 	return nil
 }
 
-func (x *Telemetry) GetVelocity() *Vector3 {
+func (x *Telemetry) GetVelocityBody() *Vector3 {
 	if x != nil {
-		return x.Velocity
+		return x.VelocityBody
+	}
+	return nil
+}
+
+func (x *Telemetry) GetVelocityLocal() *Vector3 {
+	if x != nil {
+		return x.VelocityLocal
 	}
 	return nil
 }
@@ -232,33 +245,35 @@ func (x *Telemetry) GetMotorTimeS() float64 {
 	return 0
 }
 
-// Attitude は, 機体の姿勢 (ラジアン). 正の向きは, 形式ごとの変換関数の説明を参照. 統一した向きは, 自己位置推定とあわせて決める.
-type Attitude struct {
+// Quaternion は, 回転を表す単位クォータニオン (長さ 1). ベクトル v を回転させて q v q⁻¹ にする.
+type Quaternion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// roll_rad は, ロール角.
-	RollRad float64 `protobuf:"fixed64,1,opt,name=roll_rad,json=rollRad,proto3" json:"roll_rad,omitempty"`
-	// pitch_rad は, ピッチ角.
-	PitchRad float64 `protobuf:"fixed64,2,opt,name=pitch_rad,json=pitchRad,proto3" json:"pitch_rad,omitempty"`
-	// yaw_rad は, ヨー角.
-	YawRad        float64 `protobuf:"fixed64,3,opt,name=yaw_rad,json=yawRad,proto3" json:"yaw_rad,omitempty"`
+	// x は, x 成分.
+	X float64 `protobuf:"fixed64,1,opt,name=x,proto3" json:"x,omitempty"`
+	// y は, y 成分.
+	Y float64 `protobuf:"fixed64,2,opt,name=y,proto3" json:"y,omitempty"`
+	// z は, z 成分.
+	Z float64 `protobuf:"fixed64,3,opt,name=z,proto3" json:"z,omitempty"`
+	// w は, 実部.
+	W             float64 `protobuf:"fixed64,4,opt,name=w,proto3" json:"w,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Attitude) Reset() {
-	*x = Attitude{}
+func (x *Quaternion) Reset() {
+	*x = Quaternion{}
 	mi := &file_dwr_drone_v1alpha1_telemetry_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Attitude) String() string {
+func (x *Quaternion) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Attitude) ProtoMessage() {}
+func (*Quaternion) ProtoMessage() {}
 
-func (x *Attitude) ProtoReflect() protoreflect.Message {
+func (x *Quaternion) ProtoReflect() protoreflect.Message {
 	mi := &file_dwr_drone_v1alpha1_telemetry_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -270,28 +285,35 @@ func (x *Attitude) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Attitude.ProtoReflect.Descriptor instead.
-func (*Attitude) Descriptor() ([]byte, []int) {
+// Deprecated: Use Quaternion.ProtoReflect.Descriptor instead.
+func (*Quaternion) Descriptor() ([]byte, []int) {
 	return file_dwr_drone_v1alpha1_telemetry_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *Attitude) GetRollRad() float64 {
+func (x *Quaternion) GetX() float64 {
 	if x != nil {
-		return x.RollRad
+		return x.X
 	}
 	return 0
 }
 
-func (x *Attitude) GetPitchRad() float64 {
+func (x *Quaternion) GetY() float64 {
 	if x != nil {
-		return x.PitchRad
+		return x.Y
 	}
 	return 0
 }
 
-func (x *Attitude) GetYawRad() float64 {
+func (x *Quaternion) GetZ() float64 {
 	if x != nil {
-		return x.YawRad
+		return x.Z
+	}
+	return 0
+}
+
+func (x *Quaternion) GetW() float64 {
+	if x != nil {
+		return x.W
 	}
 	return 0
 }
@@ -369,20 +391,21 @@ const file_dwr_drone_v1alpha1_telemetry_proto_rawDesc = "" +
 	"\x0freceive_mono_ns\x18\x01 \x01(\x03R\rreceiveMonoNs\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12%\n" +
 	"\x0eschema_version\x18\x03 \x01(\rR\rschemaVersion\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"\xb6\x05\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\"\x85\x06\n" +
 	"\tTelemetry\x12&\n" +
-	"\x0freceive_mono_ns\x18\x01 \x01(\x03R\rreceiveMonoNs\x128\n" +
-	"\battitude\x18\x02 \x01(\v2\x1c.dwr.drone.v1alpha1.AttitudeR\battitude\x127\n" +
-	"\bvelocity\x18\x03 \x01(\v2\x1b.dwr.drone.v1alpha1.Vector3R\bvelocity\x12?\n" +
-	"\facceleration\x18\x04 \x01(\v2\x1b.dwr.drone.v1alpha1.Vector3R\facceleration\x12\x1e\n" +
-	"\bheight_m\x18\x05 \x01(\x01H\x00R\aheightM\x88\x01\x01\x12/\n" +
-	"\x11ground_distance_m\x18\x06 \x01(\x01H\x01R\x0fgroundDistanceM\x88\x01\x01\x127\n" +
-	"\x15barometric_altitude_m\x18\a \x01(\x01H\x02R\x13barometricAltitudeM\x88\x01\x01\x12,\n" +
-	"\x0fbattery_percent\x18\b \x01(\rH\x03R\x0ebatteryPercent\x88\x01\x01\x12/\n" +
-	"\x11temperature_min_c\x18\t \x01(\x01H\x04R\x0ftemperatureMinC\x88\x01\x01\x12/\n" +
-	"\x11temperature_max_c\x18\n" +
-	" \x01(\x01H\x05R\x0ftemperatureMaxC\x88\x01\x01\x12%\n" +
-	"\fmotor_time_s\x18\v \x01(\x01H\x06R\n" +
+	"\x0freceive_mono_ns\x18\x01 \x01(\x03R\rreceiveMonoNs\x12:\n" +
+	"\battitude\x18\x02 \x01(\v2\x1e.dwr.drone.v1alpha1.QuaternionR\battitude\x12@\n" +
+	"\rvelocity_body\x18\x03 \x01(\v2\x1b.dwr.drone.v1alpha1.Vector3R\fvelocityBody\x12B\n" +
+	"\x0evelocity_local\x18\x04 \x01(\v2\x1b.dwr.drone.v1alpha1.Vector3R\rvelocityLocal\x12?\n" +
+	"\facceleration\x18\x05 \x01(\v2\x1b.dwr.drone.v1alpha1.Vector3R\facceleration\x12\x1e\n" +
+	"\bheight_m\x18\x06 \x01(\x01H\x00R\aheightM\x88\x01\x01\x12/\n" +
+	"\x11ground_distance_m\x18\a \x01(\x01H\x01R\x0fgroundDistanceM\x88\x01\x01\x127\n" +
+	"\x15barometric_altitude_m\x18\b \x01(\x01H\x02R\x13barometricAltitudeM\x88\x01\x01\x12,\n" +
+	"\x0fbattery_percent\x18\t \x01(\rH\x03R\x0ebatteryPercent\x88\x01\x01\x12/\n" +
+	"\x11temperature_min_c\x18\n" +
+	" \x01(\x01H\x04R\x0ftemperatureMinC\x88\x01\x01\x12/\n" +
+	"\x11temperature_max_c\x18\v \x01(\x01H\x05R\x0ftemperatureMaxC\x88\x01\x01\x12%\n" +
+	"\fmotor_time_s\x18\f \x01(\x01H\x06R\n" +
 	"motorTimeS\x88\x01\x01B\v\n" +
 	"\t_height_mB\x14\n" +
 	"\x12_ground_distance_mB\x18\n" +
@@ -390,11 +413,13 @@ const file_dwr_drone_v1alpha1_telemetry_proto_rawDesc = "" +
 	"\x10_battery_percentB\x14\n" +
 	"\x12_temperature_min_cB\x14\n" +
 	"\x12_temperature_max_cB\x0f\n" +
-	"\r_motor_time_s\"[\n" +
-	"\bAttitude\x12\x19\n" +
-	"\broll_rad\x18\x01 \x01(\x01R\arollRad\x12\x1b\n" +
-	"\tpitch_rad\x18\x02 \x01(\x01R\bpitchRad\x12\x17\n" +
-	"\ayaw_rad\x18\x03 \x01(\x01R\x06yawRad\"3\n" +
+	"\r_motor_time_s\"D\n" +
+	"\n" +
+	"Quaternion\x12\f\n" +
+	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
+	"\x01y\x18\x02 \x01(\x01R\x01y\x12\f\n" +
+	"\x01z\x18\x03 \x01(\x01R\x01z\x12\f\n" +
+	"\x01w\x18\x04 \x01(\x01R\x01w\"3\n" +
 	"\aVector3\x12\f\n" +
 	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
 	"\x01y\x18\x02 \x01(\x01R\x01y\x12\f\n" +
@@ -416,18 +441,19 @@ var file_dwr_drone_v1alpha1_telemetry_proto_msgTypes = make([]protoimpl.MessageI
 var file_dwr_drone_v1alpha1_telemetry_proto_goTypes = []any{
 	(*RawTelemetry)(nil), // 0: dwr.drone.v1alpha1.RawTelemetry
 	(*Telemetry)(nil),    // 1: dwr.drone.v1alpha1.Telemetry
-	(*Attitude)(nil),     // 2: dwr.drone.v1alpha1.Attitude
+	(*Quaternion)(nil),   // 2: dwr.drone.v1alpha1.Quaternion
 	(*Vector3)(nil),      // 3: dwr.drone.v1alpha1.Vector3
 }
 var file_dwr_drone_v1alpha1_telemetry_proto_depIdxs = []int32{
-	2, // 0: dwr.drone.v1alpha1.Telemetry.attitude:type_name -> dwr.drone.v1alpha1.Attitude
-	3, // 1: dwr.drone.v1alpha1.Telemetry.velocity:type_name -> dwr.drone.v1alpha1.Vector3
-	3, // 2: dwr.drone.v1alpha1.Telemetry.acceleration:type_name -> dwr.drone.v1alpha1.Vector3
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	2, // 0: dwr.drone.v1alpha1.Telemetry.attitude:type_name -> dwr.drone.v1alpha1.Quaternion
+	3, // 1: dwr.drone.v1alpha1.Telemetry.velocity_body:type_name -> dwr.drone.v1alpha1.Vector3
+	3, // 2: dwr.drone.v1alpha1.Telemetry.velocity_local:type_name -> dwr.drone.v1alpha1.Vector3
+	3, // 3: dwr.drone.v1alpha1.Telemetry.acceleration:type_name -> dwr.drone.v1alpha1.Vector3
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_dwr_drone_v1alpha1_telemetry_proto_init() }

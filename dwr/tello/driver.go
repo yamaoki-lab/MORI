@@ -16,8 +16,14 @@ import (
 // DefaultAddr は, 機体が Wi-Fi のアクセスポイントになる時の, コマンドの宛先. SDK の説明書で定められた値.
 const DefaultAddr = "192.168.10.1:8889"
 
+// DefaultStateAddr は, 状態を受け取るローカルのアドレス. ポートは, SDK の説明書で定められた値.
+const DefaultStateAddr = ":8890"
+
 // connectInterval は, 応答が無い時に "command" を送り直す間隔.
 const connectInterval = time.Second
+
+// linkTimeout は, 状態が届かなくなってから, つながりが途絶えたとみなすまでの時間. 状態は約 100 ms ごとに届く.
+const linkTimeout = time.Second
 
 var (
 	// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
@@ -44,9 +50,11 @@ type Config struct {
 	Addr string
 	// LocalAddr は, コマンドを送るローカルのアドレス (例: ":8889"). 空なら, 空いているポートを使う.
 	LocalAddr string
+	// StateAddr は, 状態を受け取るローカルのアドレス. 空なら DefaultStateAddr. 実機は送り先のポートを変えられないので, 変えるのはテストの時だけ.
+	StateAddr string
 }
 
-// Driver は, Tello EDU 1 機と通信する driver.Driver. 映像とテレメトリはまだ渡さない.
+// Driver は, Tello EDU 1 機と通信する driver.Driver. 映像はまだ渡さない.
 //
 // 機体の応答にはどの命令への応答かが書かれていないので, 応答を待つ命令は同時に 1 つだけにする.
 // 後から来た離陸は, 待たせずに ErrBusy で断る. 待たせると, 着陸の後に離陸が実行されうる.
@@ -54,6 +62,7 @@ type Config struct {
 type Driver struct {
 	cfg             Config
 	connectInterval time.Duration
+	linkTimeout     time.Duration
 
 	mu   sync.Mutex
 	link *link // つながっていない時は nil.
@@ -66,7 +75,10 @@ func New(cfg Config) *Driver {
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAddr
 	}
-	return &Driver{cfg: cfg, connectInterval: connectInterval}
+	if cfg.StateAddr == "" {
+		cfg.StateAddr = DefaultStateAddr
+	}
+	return &Driver{cfg: cfg, connectInterval: connectInterval, linkTimeout: linkTimeout}
 }
 
 // Cameras は, driver.Driver を実装する. 映像にはまだ対応していないので, 何も返さない.
@@ -75,8 +87,9 @@ func (d *Driver) Cameras() []driver.Camera {
 }
 
 // Start は, driver.Driver を実装する. 機体が応答するか, ctx が終わるまで試し続ける.
-func (d *Driver) Start(ctx context.Context, _ driver.Sink) error {
-	l, err := d.open()
+// 状態が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いた状態を sink へ渡すことがある.
+func (d *Driver) Start(ctx context.Context, sink driver.Sink) error {
+	l, err := d.open(sink)
 	if err != nil {
 		return err
 	}
@@ -87,28 +100,44 @@ func (d *Driver) Start(ctx context.Context, _ driver.Sink) error {
 	return nil
 }
 
-func (d *Driver) open() (*link, error) {
+func (d *Driver) open(sink driver.Sink) (*link, error) {
 	remote, err := net.ResolveUDPAddr("udp4", d.cfg.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("tello: 機体のアドレスが正しくありません: %w", err)
-	}
-	local := &net.UDPAddr{}
-	if d.cfg.LocalAddr != "" {
-		if local, err = net.ResolveUDPAddr("udp4", d.cfg.LocalAddr); err != nil {
-			return nil, fmt.Errorf("tello: ローカルのアドレスが正しくありません: %w", err)
-		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.link != nil {
 		return nil, errors.New("tello: 既に Start が呼ばれています")
 	}
-	conn, err := net.ListenUDP("udp4", local)
+	conn, err := listen("コマンド", d.cfg.LocalAddr)
 	if err != nil {
-		return nil, fmt.Errorf("tello: コマンド用のポートを開けませんでした: %w", err)
+		return nil, err
+	}
+	state, err := listen("状態", d.cfg.StateAddr)
+	if err != nil {
+		conn.Close()
+		return nil, err
 	}
 	d.link = newLink(conn, remote.AddrPort())
+	d.link.receiveState(state, sink, d.linkTimeout)
 	return d.link, nil
+}
+
+// listen は, 用途 use のためのローカルのアドレス addr で待ち受ける. addr が空なら, 空いているポートを使う.
+func listen(use, addr string) (*net.UDPConn, error) {
+	if addr == "" {
+		addr = ":0"
+	}
+	local, err := net.ResolveUDPAddr("udp4", addr)
+	if err != nil {
+		return nil, fmt.Errorf("tello: %s用のローカルのアドレスが正しくありません: %w", use, err)
+	}
+	conn, err := net.ListenUDP("udp4", local)
+	if err != nil {
+		return nil, fmt.Errorf("tello: %s用のポートを開けませんでした: %w", use, err)
+	}
+	return conn, nil
 }
 
 // close は, l を閉じる. Stop と並行して呼ばれても, 後から Start された別の link は閉じない.

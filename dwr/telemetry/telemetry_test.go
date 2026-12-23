@@ -12,7 +12,7 @@ import (
 func TestConvertDWR(t *testing.T) {
 	src := &dronev1alpha1.Telemetry{
 		ReceiveMonoNs:  1, // 使われず, raw の受信時刻で上書きされる.
-		Velocity:       &dronev1alpha1.Vector3{X: 0.5, Y: -0.25, Z: 0},
+		VelocityBody:   &dronev1alpha1.Vector3{X: 0.5, Y: -0.25, Z: 0},
 		BatteryPercent: proto.Uint32(87),
 	}
 	payload, err := proto.Marshal(src)

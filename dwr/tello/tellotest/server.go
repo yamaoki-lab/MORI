@@ -13,8 +13,9 @@ import (
 
 // Server は, 偽の Tello. 実機と同じく, "command" を受け取るまで他のコマンドには応答しない.
 type Server struct {
-	conn *net.UDPConn
-	done chan struct{}
+	conn   *net.UDPConn
+	stream *net.UDPConn // 状態を送る. コマンドとは別のポートになる.
+	done   chan struct{}
 
 	mu       sync.Mutex
 	client   netip.AddrPort
@@ -27,17 +28,24 @@ type Server struct {
 // NewServer は, 空いているポートで待ち受ける Server を返す. テストが終わると止まる.
 func NewServer(t testing.TB) *Server {
 	t.Helper()
+	conn, stream := listen(t), listen(t)
+	s := &Server{conn: conn, stream: stream, done: make(chan struct{}), replies: map[string][]string{}}
+	go s.serve()
+	t.Cleanup(func() {
+		conn.Close()
+		stream.Close()
+		<-s.done
+	})
+	return s
+}
+
+func listen(t testing.TB) *net.UDPConn {
+	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{conn: conn, done: make(chan struct{}), replies: map[string][]string{}}
-	go s.serve()
-	t.Cleanup(func() {
-		conn.Close()
-		<-s.done
-	})
-	return s
+	return conn
 }
 
 // Addr は, コマンドを受け取るアドレスを返す.
@@ -58,6 +66,14 @@ func (s *Server) Send(reply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conn.WriteToUDPAddrPort([]byte(reply), s.client)
+}
+
+// SendState は, 状態の文字列 state を to へ 1 回送る. 実機と違い, "command" を受け取る前でも, 呼んだ時にだけ送る.
+func (s *Server) SendState(t testing.TB, to net.Addr, state string) {
+	t.Helper()
+	if _, err := s.stream.WriteTo([]byte(state), to); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Flying は, 離陸しているかどうかを返す.
