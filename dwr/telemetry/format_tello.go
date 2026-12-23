@@ -95,6 +95,11 @@ func convertTello(payload []byte) (*dronev1alpha1.Telemetry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("値が整数ではありません: %q", item)
 		}
+		// 距離を測れない時に実機から届く tof:6553 は, 距離なしとして扱う.
+		if key == "tof" && v == 6553 {
+			t.GroundDistanceM = nil
+			continue
+		}
 		*field = proto.Float64(float64(v) / scale)
 	}
 	if pitch, roll, yaw, ok := three(vectors, "pitch", "roll", "yaw"); ok {

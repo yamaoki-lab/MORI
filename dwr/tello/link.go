@@ -8,16 +8,21 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/yamaoki-lab/MORI/dwr/driver"
 )
 
 // link は, Start から Stop までの, 機体との通信.
 type link struct {
-	conn   *net.UDPConn
-	remote netip.AddrPort
-	closed chan struct{} // close で閉じる.
-	done   chan struct{} // 応答を受信する goroutine が終わると閉じる.
-	once   sync.Once
+	conn      *net.UDPConn
+	remote    netip.AddrPort
+	closed    chan struct{} // close で閉じる.
+	done      chan struct{} // 応答を受信する goroutine が終わると閉じる.
+	once      sync.Once
+	ready     chan struct{} // command に ok が返った時に閉じる.
+	videoDone chan struct{} // streamon の再送処理の終了時に閉じる.
 
 	// receivers は, 応答の他に機体から届くものを受け取る処理. newLink の直後にだけ足す.
 	receivers []*receiver
@@ -28,13 +33,14 @@ type link struct {
 
 // call は, 応答を待っている命令 1 つ.
 type call struct {
+	command    string
 	reply      chan string   // 容量は 1. 最初の応答だけを受け取る.
 	superseded chan struct{} // 他の命令が割り込むと閉じる.
 }
 
 func newLink(conn *net.UDPConn, remote netip.AddrPort) *link {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
-	l := &link{conn: conn, remote: remote, closed: make(chan struct{}), done: make(chan struct{})}
+	l := &link{conn: conn, remote: remote, closed: make(chan struct{}), done: make(chan struct{}), ready: make(chan struct{}), videoDone: make(chan struct{})}
 	go l.receive()
 	return l
 }
@@ -43,17 +49,46 @@ func newLink(conn *net.UDPConn, remote netip.AddrPort) *link {
 func (l *link) close() error {
 	var err error
 	l.once.Do(func() {
+		l.mu.Lock()
 		close(l.closed)
+		l.mu.Unlock()
 		err = l.conn.Close()
 		for _, r := range l.receivers {
 			err = errors.Join(err, r.conn.Close())
 		}
 	})
 	<-l.done
+	<-l.videoDone
 	for _, r := range l.receivers {
 		<-r.done
 	}
 	return err
+}
+
+func (l *link) started() bool {
+	select {
+	case <-l.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// startVideo は, command の成功後に映像の送信を始める. Stop まで再試行できる.
+func (l *link) startVideo(sink driver.Sink, interval time.Duration) {
+	defer close(l.videoDone)
+	select {
+	case <-l.closed:
+		return
+	case <-l.ready:
+	}
+	status, ok := sink.(driver.VideoStatusSink)
+	if ok {
+		status.VideoReady(cameraID, false)
+	}
+	if l.retry(context.Background(), "streamon", interval) == nil && ok {
+		status.VideoReady(cameraID, true)
+	}
 }
 
 // retry は, cmd を送って応答を待つ. "ok" が返らなければ, ctx が終わるまで interval ごとに送り直す.
@@ -61,11 +96,18 @@ func (l *link) retry(ctx context.Context, cmd string, interval time.Duration) er
 	for {
 		attempt, cancel := context.WithTimeout(ctx, interval)
 		err := l.request(attempt, cmd, false)
-		if err != nil && !errors.Is(err, ErrNotStarted) {
-			<-attempt.Done() // すぐに失敗した時も, 間隔を空ける.
+		if err == nil || errors.Is(err, ErrNotStarted) || (cmd == "command" && errors.Is(err, ErrNoRoute)) {
+			cancel()
+			return err
+		}
+		select {
+		case <-attempt.Done(): // すぐに失敗した時も, 間隔を空ける.
+		case <-l.closed:
+			cancel()
+			return ErrNotStarted
 		}
 		cancel()
-		if err == nil || errors.Is(err, ErrNotStarted) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return err
 		}
 	}
@@ -73,13 +115,14 @@ func (l *link) retry(ctx context.Context, cmd string, interval time.Duration) er
 
 // request は, cmd を送って応答を待つ. 他の命令が応答を待っている時は, urgent なら割り込み, そうでなければ ErrBusy を返す.
 func (l *link) request(ctx context.Context, cmd string, urgent bool) error {
-	c := &call{reply: make(chan string, 1), superseded: make(chan struct{})}
+	c := &call{command: cmd, reply: make(chan string, 1), superseded: make(chan struct{})}
 	l.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		l.mu.Unlock()
 		return err
 	}
-	if l.pending != nil && !urgent {
+	// 映像の応答待ちよりも操縦を優先する. streamon は他の命令を打ち切らない.
+	if l.pending != nil && !urgent && !(cmd == "takeoff" && l.pending.command == "streamon") {
 		l.mu.Unlock()
 		return ErrBusy
 	}
@@ -135,6 +178,13 @@ func (l *link) send(cmd string) error {
 	_, err := l.conn.WriteToUDPAddrPort([]byte(cmd), l.remote)
 	if errors.Is(err, net.ErrClosed) {
 		return ErrNotStarted
+	}
+	return sendError(cmd, err)
+}
+
+func sendError(cmd string, err error) error {
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return fmt.Errorf("%w: %s: %w", ErrNoRoute, cmd, err)
 	}
 	if err != nil {
 		return fmt.Errorf("tello: %s を送れませんでした: %w", cmd, err)

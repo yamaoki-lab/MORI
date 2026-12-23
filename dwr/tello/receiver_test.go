@@ -142,14 +142,14 @@ func TestLinkLost(t *testing.T) {
 		s.SendState(t, stateAddr(d), "h:1;")
 		got.wantState(t, "h:1;")
 		got.wantLink(t, driver.LinkLost)
-		if elapsed := time.Since(last); elapsed < timeout {
-			t.Errorf("lost after %v, want at least %v", elapsed, timeout)
+		if elapsed := time.Since(last); elapsed < timeout || elapsed >= 3*timeout {
+			t.Errorf("LinkLost が %v 後に届きました. 期待する範囲は %v 以上 %v 未満です", elapsed, timeout, 3*timeout)
 		}
 		time.Sleep(timeout) // 途絶えたままでも, 繰り返し知らせない.
 		got.wantNothing(t)
 	}
-	if got := New(Config{}).linkTimeout; got != time.Second {
-		t.Errorf("default timeout = %v, want 1s", got)
+	if got := New(Config{}).linkTimeout; got != 1024*time.Millisecond {
+		t.Errorf("既定の期限は %v でした", got)
 	}
 }
 
@@ -306,6 +306,7 @@ func TestFailedStartReleasesPorts(t *testing.T) {
 		if err := New(cfg).Start(t.Context(), got); err == nil {
 			t.Fatalf("%s が使われているのに, Start が成功しました", ports[i])
 		}
+		got.wantLink(t, driver.LinkLost)
 		conns[i].Close()
 		for _, conn := range listenAll() {
 			conn.Close()
@@ -313,7 +314,7 @@ func TestFailedStartReleasesPorts(t *testing.T) {
 	}
 
 	// 機体が応答しなかった時も, 全て閉じる.
-	for _, cmd := range []string{"streamon", "command"} {
+	for _, cmd := range []string{"command"} {
 		s.Script(cmd, "")
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
@@ -321,6 +322,7 @@ func TestFailedStartReleasesPorts(t *testing.T) {
 			t.Fatalf("%q に応答が無い時の Start の結果が %v でした", cmd, err)
 		}
 		s.Wait(t, cmd, 1)
+		got.wantLink(t, driver.LinkLost)
 		for _, conn := range listenAll() {
 			conn.Close()
 		}
@@ -347,4 +349,31 @@ func freeAddrs(t *testing.T, n int) (addrs []string) {
 		addrs = append(addrs, conn.LocalAddr().String())
 	}
 	return addrs
+}
+
+func TestConfiguredReceivers(t *testing.T) {
+	s, got := tellotest.NewServer(t), newSink()
+	ports := freeAddrs(t, 2)
+	cfg := testConfig(s)
+	cfg.StateAddr, cfg.VideoAddr = ports[0], ports[1]
+	d := New(cfg)
+	defer d.Stop()
+	if err := d.Start(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	state, err := net.ResolveUDPAddr("udp4", cfg.StateAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	video, err := net.ResolveUDPAddr("udp4", cfg.VideoAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SendState(t, state, "h:0;")
+	got.wantLink(t, driver.LinkUp)
+	got.wantState(t, "h:0;")
+	s.SendVideo(t, video, readVideo(t), DefaultVideoPacketSize)
+	if _, ok := got.next(t).(frame); !ok {
+		t.Fatal("指定した映像ポートからフレームが届きませんでした")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +27,11 @@ func startDriver(t *testing.T, s *tellotest.Server) *Driver {
 	t.Cleanup(func() { d.Stop() })
 	if err := d.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-d.current().videoDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("映像の開始を確認できませんでした")
 	}
 	return d
 }
@@ -90,7 +96,24 @@ func TestStartRetries(t *testing.T) {
 	s.Script("command", "", "error", "ok")
 	s.Script("streamon", "", "error", "ok")
 	begin := time.Now()
-	startDriver(t, s)
+	d := New(testConfig(s))
+	d.connectInterval = 10 * time.Millisecond
+	defer d.Stop()
+	got := &videoSink{newSink(), make(chan bool, 4)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := d.Start(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-d.current().videoDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("映像が開始しませんでした")
+	}
+	if len(got.ready) != 2 || <-got.ready || !<-got.ready {
+		t.Fatal("映像の開始待ちと開始の通知が揃いませんでした")
+	}
 	if got := time.Since(begin); got < 40*time.Millisecond {
 		t.Errorf("connected after %v, want four intervals of 10ms", got)
 	}
@@ -128,11 +151,32 @@ func TestStartGivesUp(t *testing.T) {
 // TestStopWhileStarting は, つながるのを待っている Start を Stop で終わらせられることを確かめる.
 func TestStopWhileStarting(t *testing.T) {
 	s := tellotest.NewServer(t)
-	s.Script("command", "")
+	s.Script("command", "error")
 	d := New(testConfig(s))
-	d.connectInterval = 50 * time.Millisecond
+	d.connectInterval = time.Minute
 	start := async(t, func() error { return d.Start(context.Background(), nil) })
 	s.Wait(t, "command", 1)
+	// 応答待ちの後の再送間隔にも Stop が割り込めることを確認する.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if time.Now().After(deadline) {
+			t.Fatal("応答待ちが終了しませんでした")
+		}
+		l := d.current()
+		l.mu.Lock()
+		pending := l.pending != nil
+		l.mu.Unlock()
+		if !pending {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	for _, err := range []error{d.SendRC(driver.RC{}), d.Takeoff(ctx), d.Land(ctx)} {
+		if !errors.Is(err, ErrNotStarted) {
+			t.Fatalf("接続中の命令の結果は %v でした", err)
+		}
+	}
 	if err := d.Stop(); err != nil {
 		t.Errorf("Stop = %v", err)
 	}
@@ -288,6 +332,7 @@ func TestStop(t *testing.T) {
 		if got := d.current().conn.LocalAddr().String(); got != local {
 			t.Errorf("local address = %s, want %s", got, local)
 		}
+		<-d.current().videoDone
 		l := d.current()
 		s.Script("land", "")
 		land := async(t, func() error { return d.Land(context.Background()) })
@@ -346,5 +391,85 @@ func TestCanceledCommand(t *testing.T) {
 	}
 	if got, want := s.Received(), []string{"command", "streamon", "takeoff"}; !slices.Equal(got, want) {
 		t.Errorf("received %q, want %q", got, want)
+	}
+}
+
+// videoSink は, 映像の開始状況も受け取る.
+type videoSink struct {
+	*sink
+	ready chan bool
+}
+
+func (s *videoSink) VideoReady(camera string, ready bool) { s.ready <- ready }
+
+func TestVideoPending(t *testing.T) {
+	s := tellotest.NewServer(t)
+	s.Script("streamon", "")
+	s.Script("emergency", "")
+	d := New(testConfig(s))
+	d.connectInterval = time.Minute
+	defer d.Stop()
+	got := &videoSink{newSink(), make(chan bool, 4)}
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := d.Start(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // 映像の再送は Start の ctx に依存しない.
+	select {
+	case ready := <-got.ready:
+		if ready {
+			t.Fatal("応答前に映像の開始が通知されました")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("映像の開始待ちが通知されませんでした")
+	}
+	s.Wait(t, "streamon", 1)
+	if err := d.Takeoff(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SendRC(driver.RC{Forward: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Land(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Emergency(); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait(t, "emergency", 1)
+	select {
+	case ready := <-got.ready:
+		t.Fatalf("応答を受けていないのに映像の状態が %v になりました", ready)
+	default:
+	}
+}
+
+func TestFailedStartLinkLost(t *testing.T) {
+	s, got := tellotest.NewServer(t), newSink()
+	s.Script("command", "")
+	d := New(testConfig(s))
+	defer d.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	start := async(t, func() error { return d.Start(ctx, got) })
+	s.Wait(t, "command", 1)
+	s.SendState(t, stateAddr(d), "h:0;")
+	got.wantLink(t, driver.LinkUp)
+	got.wantState(t, "h:0;")
+	cancel()
+	if err := start(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start の結果は %v でした", err)
+	}
+	got.wantLink(t, driver.LinkLost)
+	got.wantNothing(t)
+}
+
+func TestNoRoute(t *testing.T) {
+	for _, cause := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, context.DeadlineExceeded} {
+		err := sendError("command", &net.OpError{Op: "write", Net: "udp", Err: cause})
+		want := cause == syscall.ENETUNREACH || cause == syscall.EHOSTUNREACH
+		if errors.Is(err, ErrNoRoute) != want || !errors.Is(err, cause) {
+			t.Errorf("%v の分類結果は %v でした", cause, err)
+		}
 	}
 }

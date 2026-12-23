@@ -60,6 +60,14 @@ func (r *receiver) read() ([]byte, error) {
 // 知らせる順番が入れ替わらないように, 途絶えたかどうかの判定も受信 goroutine で行う.
 func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout time.Duration) {
 	l.startReceiver(conn, func(r *receiver) {
+		if sink == nil {
+			return
+		}
+		defer func() {
+			if !l.started() {
+				sink.Link(driver.LinkLost)
+			}
+		}()
 		up := false
 		for {
 			state, err := r.read()
@@ -88,6 +96,9 @@ func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout time.Du
 func (l *link) receiveVideo(conn *net.UDPConn, sink driver.Sink, packetSize int) {
 	conn.SetReadBuffer(videoReadBuffer) // OS の上限を超えて断られても, 既定の大きさで受け取れる.
 	l.startReceiver(conn, func(r *receiver) {
+		if sink == nil {
+			return
+		}
 		splitter := h264.NewSplitter(packetSize)
 		for {
 			packet, err := r.read()

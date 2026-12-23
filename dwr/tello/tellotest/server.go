@@ -144,6 +144,9 @@ func (s *Server) handle(cmd string) string {
 	s.received = append(s.received, cmd)
 	if script := s.replies[cmd]; len(script) > 0 {
 		s.replies[cmd] = script[1:]
+		if cmd == "command" && strings.TrimSpace(script[0]) == "ok" {
+			s.sdk = true
+		}
 		return script[0]
 	}
 	if cmd == "command" {
