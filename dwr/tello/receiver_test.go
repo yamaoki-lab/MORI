@@ -1,26 +1,39 @@
 package tello
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
+	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
+	"github.com/yamaoki-lab/MORI/dwr/h264"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 	"github.com/yamaoki-lab/MORI/dwr/tello/tellotest"
 )
 
 // sink は, 受け取ったものを呼ばれた順に流す driver.Sink.
 type sink struct {
-	events chan any // driver.LinkState または *dronev1alpha1.RawTelemetry.
+	events chan any // driver.LinkState, *dronev1alpha1.RawTelemetry, または frame.
+}
+
+// frame は, カメラ camera から受け取った 1 フレーム.
+type frame struct {
+	camera string
+	au     driver.AccessUnit
 }
 
 func newSink() *sink { return &sink{events: make(chan any, 1024)} }
 
-func (s *sink) VideoAccessUnit(string, driver.AccessUnit) {}
+func (s *sink) VideoAccessUnit(camera string, au driver.AccessUnit) {
+	s.events <- frame{camera, au}
+}
 func (s *sink) Telemetry(raw *dronev1alpha1.RawTelemetry) { s.events <- raw }
 func (s *sink) Link(state driver.LinkState)               { s.events <- state }
 
@@ -65,6 +78,20 @@ func (s *sink) wantNothing(t *testing.T) {
 // stateAddr は, d が状態を受け取るアドレスを返す.
 func stateAddr(d *Driver) net.Addr {
 	return d.current().receivers[0].conn.LocalAddr()
+}
+
+// videoAddr は, d が映像を受け取るアドレスを返す.
+func videoAddr(d *Driver) net.Addr {
+	return d.current().receivers[1].conn.LocalAddr()
+}
+
+func readVideo(t *testing.T) []byte {
+	t.Helper()
+	video, err := os.ReadFile("../h264/testdata/single_slice.h264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return video
 }
 
 func TestState(t *testing.T) {
@@ -126,10 +153,60 @@ func TestLinkLost(t *testing.T) {
 	}
 }
 
-// TestStateFromForeignAddr は, 機体ではない IP アドレスから届いた状態を無視することを確かめる.
-func TestStateFromForeignAddr(t *testing.T) {
+func TestVideo(t *testing.T) {
+	video := readVideo(t)
+	splitter := h264.NewSplitter(0)
+	want := append(splitter.Push(video, 0), splitter.Flush()...)
+
+	for _, tt := range []struct {
+		name       string
+		packetSize int
+		frames     int
+	}{
+		{"大きさが分からない時は, 次のフレームが届き終えるまで待つ", 0, len(want) - 2},
+		{"大きさが分かっている時は, 全てのフレームをすぐに渡す", 1460, len(want)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, got := tellotest.NewServer(t), newSink()
+			cfg := testConfig(s)
+			cfg.VideoPacketSize = tt.packetSize
+			d := New(cfg)
+			defer d.Stop()
+			if err := d.Start(t.Context(), got); err != nil {
+				t.Fatal(err)
+			}
+			before := monotime.Now()
+			s.SendVideo(t, videoAddr(d), video, 1460)
+			for i, want := range want[:tt.frames] {
+				f, ok := got.next(t).(frame)
+				if !ok || f.camera != d.Cameras()[0].ID || !bytes.Equal(f.au.Data, want.Data) || f.au.Keyframe != want.Keyframe {
+					t.Fatalf("frame %d from %q differs from the sent one", i, f.camera)
+				}
+				if f.au.ReceivedAt < before || f.au.ReceivedAt > monotime.Now() {
+					t.Errorf("frame %d received at %d, want after %d", i, f.au.ReceivedAt, before)
+				}
+			}
+			got.wantNothing(t)
+			if err := d.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			got.wantNothing(t) // 区切り終えていないフレームは渡さない.
+		})
+	}
+}
+
+func TestCameras(t *testing.T) {
+	want := []driver.Camera{{ID: "front", Codec: dronev1alpha1.VideoCodec_VIDEO_CODEC_H264}}
+	if got := New(Config{}).Cameras(); !slices.Equal(got, want) {
+		t.Errorf("Cameras = %v, want %v", got, want)
+	}
+}
+
+// TestForeignAddr は, 機体ではない IP アドレスから届いた状態と映像を無視することを確かめる.
+func TestForeignAddr(t *testing.T) {
 	s, got := tellotest.NewServer(t), newSink()
 	cfg := testConfig(s)
+	cfg.VideoPacketSize = 1460
 	cfg.Addr = "192.0.2.1:8889" // 説明用のアドレス. 何も送らないように, Start の代わりに open を呼ぶ.
 	d := New(cfg)
 	defer d.Stop()
@@ -137,22 +214,26 @@ func TestStateFromForeignAddr(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SendState(t, stateAddr(d), "h:0;")
+	s.SendVideo(t, videoAddr(d), readVideo(t), 1460)
 	got.wantNothing(t)
 }
 
-// TestStopEndsReceivers は, 状態が届き続けていても, Stop が戻った後は sink を呼ばないことを確かめる.
+// TestStopEndsReceivers は, 状態や映像が届き続けていても, Stop が戻った後は sink を呼ばないことを確かめる.
 func TestStopEndsReceivers(t *testing.T) {
-	s := tellotest.NewServer(t)
-	for range 20 {
+	s, video := tellotest.NewServer(t), readVideo(t)
+	for i := range 20 {
 		d := New(testConfig(s))
 		entered, release := make(chan struct{}), make(chan struct{})
 		slow := &slowSink{sink: newSink(), entered: entered, release: release}
 		if err := d.Start(t.Context(), slow); err != nil {
 			t.Fatal(err)
 		}
-		addr := stateAddr(d)
-		s.SendState(t, addr, "h:0;")
-		s.SendState(t, addr, "h:1;")
+		if i%2 == 0 {
+			s.SendState(t, stateAddr(d), "h:0;")
+			s.SendState(t, stateAddr(d), "h:1;")
+		} else {
+			s.SendVideo(t, videoAddr(d), video, 1460)
+		}
 		<-entered
 		closed := d.current().closed
 		stop := async(t, d.Stop)
@@ -177,14 +258,21 @@ func TestStopEndsReceivers(t *testing.T) {
 	}
 }
 
-// slowSink は, 最初の Link を, release が閉じるまで戻さない sink.
+// slowSink は, 最初の Link または VideoAccessUnit の呼び出しを, release が閉じるまで返さない sink.
 type slowSink struct {
 	*sink
+	once             sync.Once
 	entered, release chan struct{}
 }
 
+func (s *slowSink) VideoAccessUnit(camera string, au driver.AccessUnit) {
+	s.once.Do(func() { close(s.entered) })
+	<-s.release
+	s.sink.VideoAccessUnit(camera, au)
+}
+
 func (s *slowSink) Link(state driver.LinkState) {
-	close(s.entered)
+	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	s.sink.Link(state)
 }
@@ -192,8 +280,8 @@ func (s *slowSink) Link(state driver.LinkState) {
 // TestFailedStartReleasesPorts は, 途中で失敗した Start が, 開いたポートを全て閉じ, sink を呼ばなくなることを確かめる.
 func TestFailedStartReleasesPorts(t *testing.T) {
 	s, got := tellotest.NewServer(t), newSink()
-	ports := freeAddrs(t, 2)
-	cfg := Config{Addr: s.Addr(), LocalAddr: ports[0], StateAddr: ports[1]}
+	ports := freeAddrs(t, 3)
+	cfg := Config{Addr: s.Addr(), LocalAddr: ports[0], StateAddr: ports[1], VideoAddr: ports[2]}
 	listenAll := func() (conns []net.PacketConn) {
 		t.Helper()
 		for _, addr := range ports {
@@ -224,11 +312,17 @@ func TestFailedStartReleasesPorts(t *testing.T) {
 	}
 
 	// 機体が応答しなかった時も, 全て閉じる.
-	s.Script("command", slices.Repeat([]string{""}, 100)...)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if err := New(cfg).Start(ctx, got); err == nil {
-		t.Fatal("応答が無いのに, Start が成功しました")
+	for _, cmd := range []string{"streamon", "command"} {
+		s.Script(cmd, "")
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := New(cfg).Start(ctx, got); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%q に応答が無い時の Start の結果が %v でした", cmd, err)
+		}
+		s.Wait(t, cmd, 1)
+		for _, conn := range listenAll() {
+			conn.Close()
+		}
 	}
 	conns := listenAll()
 	defer func() {

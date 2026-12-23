@@ -2,6 +2,7 @@
 package tellotest
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"slices"
@@ -14,7 +15,7 @@ import (
 // Server は, 偽の Tello. 実機と同じく, "command" を受け取るまで他のコマンドには応答しない.
 type Server struct {
 	conn   *net.UDPConn
-	stream *net.UDPConn // 状態を送る. コマンドとは別のポートになる.
+	stream *net.UDPConn // 状態と映像を送る. コマンドとは別のポートになる.
 	done   chan struct{}
 
 	mu       sync.Mutex
@@ -73,6 +74,20 @@ func (s *Server) SendState(t testing.TB, to net.Addr, state string) {
 	t.Helper()
 	if _, err := s.stream.WriteTo([]byte(state), to); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// SendVideo は, H.264 の Annex-B のバイト列 video を to へ 1 回送る. NAL ユニットごとに, packetSize バイトずつのパケットに分ける.
+// SendState と同じく, "streamon" を受け取る前でも, 呼んだ時にだけ送る.
+func (s *Server) SendVideo(t testing.TB, to net.Addr, video []byte, packetSize int) {
+	t.Helper()
+	for _, nal := range bytes.Split(video, []byte{0, 0, 1})[1:] {
+		nal = slices.Concat([]byte{0, 0, 0, 1}, bytes.TrimRight(nal, "\x00"))
+		for packet := range slices.Chunk(nal, packetSize) {
+			if _, err := s.stream.WriteTo(packet, to); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -139,6 +154,8 @@ func (s *Server) handle(cmd string) string {
 		return ""
 	}
 	switch cmd {
+	case "streamon":
+		return "ok"
 	case "takeoff", "land":
 		if s.flying == (cmd == "takeoff") {
 			return "error"
