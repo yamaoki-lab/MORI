@@ -1,0 +1,478 @@
+syntax = "proto3";
+
+package dwr.drone.v1alpha1;
+
+import "dwr/drone/v1alpha1/video_frame.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1";
+
+// DroneService は稼働中のドローンを見つけ, 追加と削除を行い, 単発コマンドを送信する: 離陸, 着陸, 緊急停止, およびリース.
+// ストリームはここには含まれない: フレーム, テレメトリ, および WHEP はプレーンな HTTP であり, RC 入力と姿勢推定の結果は WebSocket を通じてやり取りする.
+// それらのパスは Drone.endpoints にある.
+//
+// 実機でも仮想でも, すべてのドローンが同じ調停を通る.
+// 着陸と緊急停止は安全レーンである: リースの有無にかかわらず, どのクライアントも送信できる.
+service DroneService {
+  // ListDrones はすべての稼働中のドローンを返す.
+  rpc ListDrones(ListDronesRequest) returns (ListDronesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // GetDrone は稼働中のドローンを 1 台返す. 不明な id の場合は NOT_FOUND を返す.
+  rpc GetDrone(GetDroneRequest) returns (GetDroneResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // WatchDrones は最初にすべての稼働中のドローンを送信し, その後は変更のたびに送信する: ドローンの追加, 変更, または削除.
+  // 変更とは Drone の任意のフィールドであり, 接続, 飛行フェーズ, リース, および保留中のリース要求を含む.
+  rpc WatchDrones(WatchDronesRequest) returns (stream WatchDronesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // ListDriverTypes は CreateDrone が受け付けるドライバと, それらのデフォルト設定を返す.
+  rpc ListDriverTypes(ListDriverTypesRequest) returns (ListDriverTypesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // CreateDrone はドローンを追加し, 接続を開始する. 接続が確立される前に返る: connection_state を監視すること.
+  // ドライバがこれ以上のドローンを許可しない場合 (実機の Tello では 1 台), RESOURCE_EXHAUSTED を返す.
+  rpc CreateDrone(CreateDroneRequest) returns (CreateDroneResponse);
+
+  // DeleteDrone はドローンを切断して削除する. ドローンが飛行中の間は FAILED_PRECONDITION を返す: 先に着陸させること.
+  rpc DeleteDrone(DeleteDroneRequest) returns (DeleteDroneResponse);
+
+  // UpdateDroneConfig はドローンの設定を置き換える.
+  // 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
+  rpc UpdateDroneConfig(UpdateDroneConfigRequest) returns (UpdateDroneConfigResponse);
+
+  // Takeoff は離陸を開始する. リースの保持者のみが送信できる.
+  // 高度に到達したときではなく, ドローンに指示を送った時点で返る: flight_state を監視すること.
+  rpc Takeoff(TakeoffRequest) returns (TakeoffResponse);
+
+  // Land は着陸を開始し, 着陸が確認されるまで再送する. どのクライアントも送信できる.
+  // リースを解放し, RC を停止する.
+  rpc Land(LandRequest) returns (LandResponse);
+
+  // Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
+  // リースを解放し, RC を停止する.
+  rpc Emergency(EmergencyRequest) returns (EmergencyResponse);
+
+  // AcquireLease はドローンを飛行させる権利を取得する.
+  // 保持者がいない場合, または保持者のポリシーが ALLOW の場合は, ただちに成功する.
+  // ASK の場合は, 保持者が応答するか要求がタイムアウトするまで待機し, 保持者が拒否すると PERMISSION_DENIED を返す.
+  // LOCK の場合は FAILED_PRECONDITION を返す.
+  rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
+
+  // ReleaseLease はリースを放棄する. 他の誰かが取得するまでドローンはホバリングする.
+  rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
+
+  // SetLeasePolicy は呼び出し元が保持しているリースのポリシーを変更する.
+  rpc SetLeasePolicy(SetLeasePolicyRequest) returns (SetLeasePolicyResponse);
+
+  // AnswerLeaseRequest は呼び出し元が保持しているリースに対する保留中の要求に応答する.
+  rpc AnswerLeaseRequest(AnswerLeaseRequestRequest) returns (AnswerLeaseRequestResponse);
+
+  // PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
+  // ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
+  rpc PreloadMap(PreloadMapRequest) returns (PreloadMapResponse);
+
+  // GetClock は同時に読み取った dwr の単調増加クロックと壁時計を返す.
+  rpc GetClock(GetClockRequest) returns (GetClockResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+// Drone は稼働中のドローン 1 台を表す.
+message Drone {
+  // id はこの dwr の実行中にドローンを識別する. dwr が CreateDrone で付与する.
+  string id = 1;
+  // generation_id はドローンが再作成されたときや dwr が再起動したときに変更されるため, クライアントは frame_seq とクロックがいつ最初からやり直されたかを判別できる.
+  string generation_id = 2;
+  // display_name は人向けの名前である. 空でもよい.
+  string display_name = 3;
+  // config はドライバとその設定である. oneof フィールドがドライバを示す.
+  DroneConfig config = 4;
+  // connection_state はドローンとのリンクの状態である.
+  ConnectionState connection_state = 5;
+  // flight_state は dwr が把握している飛行の状態である.
+  FlightState flight_state = 6;
+  // cameras はドローンのカメラ一覧である.
+  repeated Camera cameras = 7;
+  // endpoints はドローンのストリームのパスである.
+  Endpoints endpoints = 8;
+  // local_frame は姿勢と velocity_local のローカル空間を表す.
+  LocalFrame local_frame = 9;
+  // lease は現在の保持者である. 誰もリースを保持していない場合は設定されない.
+  Lease lease = 10;
+  // pending_lease_request は, ポリシーが ASK のときに保持者の応答を待っている要求である.
+  LeaseRequest pending_lease_request = 11;
+  // override_active は, 衝突回避の上書きが RC を置き換えている間は true である.
+  bool override_active = 12;
+  // map_revision_id は最後の PreloadMap の地図リビジョンである. 最初の PreloadMap より前は空である.
+  string map_revision_id = 13;
+  // estimators はドローンに接続されている姿勢推定器の一覧である.
+  repeated Estimator estimators = 14;
+}
+
+// ConnectionState はドローンとのリンクの状態である.
+enum ConnectionState {
+  // CONNECTION_STATE_UNSPECIFIED は使用しない.
+  CONNECTION_STATE_UNSPECIFIED = 0;
+  // CONNECTION_STATE_CONNECTING は, dwr がドローンへの接続を試みていることを意味する.
+  CONNECTION_STATE_CONNECTING = 1;
+  // CONNECTION_STATE_CONNECTED は, ドローンが応答し, その状態が届いていることを意味する.
+  CONNECTION_STATE_CONNECTED = 2;
+  // CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は接続を試み続ける.
+  CONNECTION_STATE_LOST = 3;
+}
+
+// FlightState は, 送信したコマンドとテレメトリから dwr が把握している飛行の状態である.
+enum FlightState {
+  // FLIGHT_STATE_UNSPECIFIED は使用しない.
+  FLIGHT_STATE_UNSPECIFIED = 0;
+  // FLIGHT_STATE_GROUNDED は, ドローンが地上にあることを意味する. dwr は RC を送信しない.
+  FLIGHT_STATE_GROUNDED = 1;
+  // FLIGHT_STATE_TAKING_OFF は, 離陸が送信され, ドローンがまだ高度に到達していないことを意味する.
+  FLIGHT_STATE_TAKING_OFF = 2;
+  // FLIGHT_STATE_FLYING は, ドローンが空中にあり, dwr が RC を送信していることを意味する.
+  FLIGHT_STATE_FLYING = 3;
+  // FLIGHT_STATE_LANDING は, 着陸が送信され, 着陸がまだ確認されていないことを意味する.
+  FLIGHT_STATE_LANDING = 4;
+  // FLIGHT_STATE_STOPPED は, 緊急停止が送信されたことを意味する. テレメトリでドローンが地上にあることが示されると GROUNDED になる.
+  FLIGHT_STATE_STOPPED = 5;
+}
+
+// Camera はドローンのカメラ 1 台を表す.
+message Camera {
+  // id はドローン内でカメラを識別する (例えば "front").
+  string id = 1;
+  // codec はフレームの形式である.
+  VideoCodec codec = 2;
+  // frames_path は VideoFrame メッセージの HTTP フレームストリームのパスである.
+  string frames_path = 3;
+  // whep_path はブラウザ向けの WHEP エンドポイントである.
+  string whep_path = 4;
+}
+
+// Endpoints はドローンのストリームのパスである. それぞれ "/" で始まり, dwr がマウントされているプレフィックスを含む.
+message Endpoints {
+  // telemetry_path は Telemetry の SSE ストリームである.
+  string telemetry_path = 1;
+  // control_path は RC 入力, 上書き, および姿勢推定の結果用の WebSocket である.
+  string control_path = 2;
+}
+
+// LocalFrame はドローンのローカル空間を表す.
+message LocalFrame {
+  // horizontal_reference はローカル空間の水平方向 (+Z) が何であるかを示す (例えば "電源投入時の機首方位").
+  string horizontal_reference = 1;
+  // horizontal_drift は, コンパスを持たないドローンのようにその方向が時間とともにドリフトする場合に true である.
+  bool horizontal_drift = 2;
+}
+
+// Lease はドローン 1 台を飛行させる権利である. 一度に 1 つのクライアントが保持する.
+message Lease {
+  // lease_id は保持者とサーバのみが知っている. GetDrone と WatchDrones は空にする.
+  string lease_id = 1;
+  // holder_name は人向けの名前である (例えば "autopilot" や "manual").
+  string holder_name = 2;
+  // policy は, 保持者が他のクライアントにリースを取得させる方法である.
+  LeasePolicy policy = 3;
+  // acquire_mono_ns は, 保持者がリースを取得した時刻であり, dwr の単調増加クロックに基づく.
+  int64 acquire_mono_ns = 4;
+}
+
+// LeasePolicy は, 保持者が他のクライアントにリースを取得させる方法である.
+enum LeasePolicy {
+  // LEASE_POLICY_UNSPECIFIED は使用しない.
+  LEASE_POLICY_UNSPECIFIED = 0;
+  // LEASE_POLICY_ALLOW は, 誰でもただちにリースを取得できるようにする.
+  LEASE_POLICY_ALLOW = 1;
+  // LEASE_POLICY_ASK は保持者に確認し, 保持者は許可または拒否できる.
+  LEASE_POLICY_ASK = 2;
+  // LEASE_POLICY_LOCK は, 保持者が解放するか切断するか, またはドローンが着陸または停止するまで, 誰もリースを取得できないようにする.
+  LEASE_POLICY_LOCK = 3;
+}
+
+// LeaseRequest は, ポリシーが ASK であるリースへの要求である.
+message LeaseRequest {
+  // request_id は AnswerLeaseRequest で要求を識別する.
+  string request_id = 1;
+  // requester_name は要求元が持つことになる holder_name である.
+  string requester_name = 2;
+  // expire_mono_ns は, 要求がタイムアウトする時刻であり, dwr の単調増加クロックに基づく.
+  int64 expire_mono_ns = 3;
+}
+
+// Estimator はドローンに接続されている姿勢推定器 1 つを表す.
+message Estimator {
+  // source は推定器を識別する. その結果はトピック /drones/<id>/pose/<source> となる.
+  string source = 1;
+  // tracking_state は推定器が最後に報告した状態である.
+  TrackingState tracking_state = 2;
+  // map_revision_id は推定器が読み込み済みと報告した地図である. 読み込む前は空である.
+  string map_revision_id = 3;
+}
+
+// TrackingState は姿勢推定器が報告する状態である.
+enum TrackingState {
+  // TRACKING_STATE_UNSPECIFIED は使用しない.
+  TRACKING_STATE_UNSPECIFIED = 0;
+  // TRACKING_STATE_INITIALIZING は, 推定器が地図またはモデルを読み込んでいることを意味する.
+  TRACKING_STATE_INITIALIZING = 1;
+  // TRACKING_STATE_READY は, 推定器がトラッキングを開始できることを意味する.
+  TRACKING_STATE_READY = 2;
+  // TRACKING_STATE_TRACKING は, 推定器が姿勢を返していることを意味する.
+  TRACKING_STATE_TRACKING = 3;
+  // TRACKING_STATE_RELOCALIZING は, 推定器が位置を見失い, 再び探していることを意味する.
+  TRACKING_STATE_RELOCALIZING = 4;
+  // TRACKING_STATE_LOST は, 推定器が位置を見つけられないことを意味する.
+  TRACKING_STATE_LOST = 5;
+  // TRACKING_STATE_UNCALIBRATED は, 地図にスケール補正がないため, 推定器がメートル単位の姿勢を返さないことを意味する.
+  TRACKING_STATE_UNCALIBRATED = 6;
+}
+
+// DroneConfig はドローンのドライバとその設定である. oneof フィールドの名前がドライバ id である.
+message DroneConfig {
+  // driver はドライバとその設定である.
+  oneof driver {
+    // tello は実機の Tello EDU である.
+    TelloConfig tello = 1;
+    // virtual はシミュレーション上のドローンである.
+    VirtualConfig virtual = 2;
+  }
+}
+
+// TelloConfig は実機の Tello EDU の設定である.
+message TelloConfig {
+  // addr はコマンドの送信先アドレスである. 空の場合は "192.168.10.1:8889" を意味する.
+  string addr = 1;
+  // local_addr はコマンドの送信元となるローカルアドレスである (例えば ":8889"). 空の場合は任意の空きポートを意味する.
+  string local_addr = 2;
+  // video_packet_size はドローンが映像を分割するパケットのサイズである. 0 は 1460 を意味し, 負の値は不明を意味する.
+  int32 video_packet_size = 3;
+}
+
+// VirtualConfig はシミュレーション上のドローンの設定である.
+message VirtualConfig {
+  // model は運動モデルである.
+  MotionModel model = 1;
+  // telemetry_interval はテレメトリのサンプル間隔である. 未設定の場合は 100 ms を意味する.
+  google.protobuf.Duration telemetry_interval = 2;
+  // video_interval はフレーム間隔である. 未設定の場合は 40 ms を意味する.
+  google.protobuf.Duration video_interval = 3;
+}
+
+// MotionModel は運動モデルを識別し, そのパラメータを保持する.
+message MotionModel {
+  // name はモデルを識別する (例えば "first-order").
+  string name = 1;
+  // semantic_version はモデルのセマンティックバージョンである. yamaoki-lint:ignore
+  string semantic_version = 2; // yamaoki-lint:ignore
+  // parameters はモデルのパラメータであり, モデルが読み書きする JSON 形式である.
+  google.protobuf.Struct parameters = 3;
+}
+
+// DriverType は CreateDrone が受け付けるドライバ 1 つを表す.
+message DriverType {
+  // driver_id は DroneConfig の oneof フィールドの名前である (例えば "tello").
+  string driver_id = 1;
+  // display_name は人向けの名前である.
+  string display_name = 2;
+  // default_config は, 未設定のフィールドに対して CreateDrone が使用する設定である.
+  DroneConfig default_config = 3;
+  // max_drones は, このドライバのドローンが同時に存在できる最大台数である. 0 は上限なしを意味する.
+  int32 max_drones = 4;
+}
+
+// ListDronesRequest は ListDrones のリクエストである.
+message ListDronesRequest {}
+
+// ListDronesResponse は ListDrones のレスポンスである.
+message ListDronesResponse {
+  // drones は, 作成された順に並べたすべての稼働中のドローンである.
+  repeated Drone drones = 1;
+}
+
+// GetDroneRequest は GetDrone のリクエストである.
+message GetDroneRequest {
+  // id は対象のドローンである.
+  string id = 1;
+}
+
+// GetDroneResponse は GetDrone のレスポンスである.
+message GetDroneResponse {
+  // drone はドローンである.
+  Drone drone = 1;
+}
+
+// WatchDronesRequest は WatchDrones のリクエストである.
+message WatchDronesRequest {}
+
+// WatchDronesResponse は WatchDrones のメッセージ 1 件である.
+message WatchDronesResponse {
+  // event は発生した事象である.
+  oneof event {
+    // drone は追加または変更されたドローン全体である.
+    Drone drone = 1;
+    // removed_id は削除されたドローンの id である.
+    string removed_id = 2;
+  }
+}
+
+// ListDriverTypesRequest は ListDriverTypes のリクエストである.
+message ListDriverTypesRequest {}
+
+// ListDriverTypesResponse は ListDriverTypes のレスポンスである.
+message ListDriverTypesResponse {
+  // driver_types は CreateDrone が受け付けるドライバの一覧である.
+  repeated DriverType driver_types = 1;
+}
+
+// CreateDroneRequest は CreateDrone のリクエストである.
+message CreateDroneRequest {
+  // config はドライバとその設定である. 未設定のフィールドにはドライバのデフォルト値が使われる.
+  DroneConfig config = 1;
+  // display_name は人向けの名前である. 空でもよい.
+  string display_name = 2;
+}
+
+// CreateDroneResponse は CreateDrone のレスポンスである.
+message CreateDroneResponse {
+  // drone は新しいドローンである.
+  Drone drone = 1;
+}
+
+// DeleteDroneRequest は DeleteDrone のリクエストである.
+message DeleteDroneRequest {
+  // id は対象のドローンである.
+  string id = 1;
+}
+
+// DeleteDroneResponse は DeleteDrone のレスポンスである.
+message DeleteDroneResponse {}
+
+// UpdateDroneConfigRequest は UpdateDroneConfig のリクエストである.
+message UpdateDroneConfigRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // config は新しい設定である. ドライバは以前と同じでなければならない.
+  DroneConfig config = 2;
+}
+
+// UpdateDroneConfigResponse は UpdateDroneConfig のレスポンスである.
+message UpdateDroneConfigResponse {
+  // drone は新しい設定のドローンである.
+  Drone drone = 1;
+}
+
+// TakeoffRequest は Takeoff のリクエストである.
+message TakeoffRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // lease_id は呼び出し元のリースである.
+  string lease_id = 2;
+}
+
+// TakeoffResponse は Takeoff のレスポンスである.
+message TakeoffResponse {}
+
+// LandRequest は Land のリクエストである.
+message LandRequest {
+  // id は対象のドローンである.
+  string id = 1;
+}
+
+// LandResponse は Land のレスポンスである.
+message LandResponse {}
+
+// EmergencyRequest は Emergency のリクエストである.
+message EmergencyRequest {
+  // id は対象のドローンである.
+  string id = 1;
+}
+
+// EmergencyResponse は Emergency のレスポンスである.
+message EmergencyResponse {}
+
+// AcquireLeaseRequest は AcquireLease のリクエストである.
+message AcquireLeaseRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // holder_name は人向けの名前である (例えば "autopilot" や "manual").
+  string holder_name = 2;
+  // policy は, 呼び出し元が他のクライアントにリースを取得させる方法である.
+  LeasePolicy policy = 3;
+  // take_on_timeout は, ポリシーが ASK の保持者が時間内に応答しない場合にリースを取得する. 拒否された場合は引き続き失敗する.
+  bool take_on_timeout = 4;
+}
+
+// AcquireLeaseResponse は AcquireLease のレスポンスである.
+message AcquireLeaseResponse {
+  // lease は lease_id を含む新しいリースである. 呼び出し元は WebSocket 上で RC とともに lease_id を送信する.
+  Lease lease = 1;
+}
+
+// ReleaseLeaseRequest は ReleaseLease のリクエストである.
+message ReleaseLeaseRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // lease_id は解放するリースである.
+  string lease_id = 2;
+}
+
+// ReleaseLeaseResponse は ReleaseLease のレスポンスである.
+message ReleaseLeaseResponse {}
+
+// SetLeasePolicyRequest は SetLeasePolicy のリクエストである.
+message SetLeasePolicyRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // lease_id は呼び出し元のリースである.
+  string lease_id = 2;
+  // policy は新しいポリシーである.
+  LeasePolicy policy = 3;
+}
+
+// SetLeasePolicyResponse は SetLeasePolicy のレスポンスである.
+message SetLeasePolicyResponse {}
+
+// AnswerLeaseRequestRequest は AnswerLeaseRequest のリクエストである.
+message AnswerLeaseRequestRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // lease_id は呼び出し元のリースである.
+  string lease_id = 2;
+  // request_id は応答する要求である.
+  string request_id = 3;
+  // allow は, true のときに要求元へリースを渡し, false のときに拒否する.
+  bool allow = 4;
+}
+
+// AnswerLeaseRequestResponse は AnswerLeaseRequest のレスポンスである.
+message AnswerLeaseRequestResponse {}
+
+// PreloadMapRequest は PreloadMap のリクエストである.
+message PreloadMapRequest {
+  // id は対象のドローンである.
+  string id = 1;
+  // map_revision_id は Lyell 内の地図コレクションのリビジョンである.
+  string map_revision_id = 2;
+}
+
+// PreloadMapResponse は PreloadMap のレスポンスである.
+message PreloadMapResponse {}
+
+// GetClockRequest は GetClock のリクエストである.
+message GetClockRequest {}
+
+// GetClockResponse は GetClock のレスポンスである.
+message GetClockResponse {
+  // mono_ns は dwr の単調増加クロック (ナノ秒) であり, すべての receive_mono_ns のクロックである.
+  int64 mono_ns = 1;
+  // wall_time は同じ瞬間に読み取った壁時計である.
+  google.protobuf.Timestamp wall_time = 2;
+}
