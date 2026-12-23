@@ -14,6 +14,9 @@ import (
 // maxNALSize は, 1 つの NAL ユニットの大きさの上限. 開始コードが届かなくなった時に, メモリを消費し続けないようにする.
 const maxNALSize = 4 << 20
 
+// maxAccessUnitSize は, 開始コードも含めた 1 つのアクセスユニットの大きさの上限.
+const maxAccessUnitSize = 4 << 20
+
 // NAL ユニットの種類 (nal_unit_type).
 const (
 	nalSlice    = 1
@@ -27,7 +30,9 @@ var startCode = []byte{0, 0, 0, 1}
 // Splitter は, 届いた順に渡されたバイト列を, アクセスユニットに区切る. 並行して使ってはならない.
 //
 // 失われたデータは, フレームごとに増える番号 (frame_num) の飛びと, 開始コードより前に残ったバイト列で見つける.
-// NAL ユニットの途中や末尾だけが失われた場合は, 見つけられない.
+// NAL ユニットの途中や末尾だけが失われた場合と, 2 つ目以降のスライスが丸ごと失われた場合は, 見つけられない.
+// frame_num が一周する数の参照フレームが続けて失われた場合や, 番号がたまたま続くように IDR が失われた場合も見つけられない.
+// IDR では frame_num が 0 に戻るので, その直前のフレームの欠落を番号から見つけることはできない.
 type Splitter struct {
 	// packetSize は, 送信側が NAL ユニットを分割する大きさ. 0 なら分割の仕方を仮定しない.
 	packetSize int
@@ -169,9 +174,7 @@ func (s *Splitter) endNAL(nal []byte, at monotime.Time) {
 		return
 	case 6, nalSPS, nalPPS, 9, 14, 15, 16, 17, 18:
 		// スライスの後にこれらが来たら, 次のアクセスユニットが始まっている (H.264 7.4.1.2.3).
-		if s.hasSlice {
-			s.endAccessUnit()
-		}
+		s.endAccessUnit()
 	}
 	switch typ {
 	case nalSPS:
@@ -201,9 +204,7 @@ func (s *Splitter) addSlice(nal []byte, at monotime.Time) {
 		return
 	}
 
-	if s.hasSlice {
-		s.endAccessUnit()
-	}
+	s.endAccessUnit()
 	idr := nal[0]&0x1f == nalIDRSlice
 	s.au.Keyframe = idr
 	s.au.Discontinuity = s.lost || (!s.started && !idr) || (!idr && s.skipped(h.frameNum))
@@ -224,6 +225,12 @@ func (s *Splitter) skipped(frameNum uint32) bool {
 }
 
 func (s *Splitter) append(nal []byte, at monotime.Time) {
+	if len(nal) > maxAccessUnitSize-len(s.au.Data)-len(startCode) {
+		// 先頭のスライスを含めて捨て, 次のフレームに欠落を伝える.
+		s.resetAccessUnit()
+		s.lost = true
+		return
+	}
 	s.au.Data = append(append(s.au.Data, startCode...), nal...)
 	s.au.ReceivedAt = at
 }
@@ -235,6 +242,10 @@ func (s *Splitter) endAccessUnit() {
 	}
 	s.au.HasParameterSets = s.hasSPS && s.hasPPS
 	s.out = append(s.out, s.au)
+	s.resetAccessUnit()
+}
+
+func (s *Splitter) resetAccessUnit() {
 	s.au = driver.AccessUnit{}
 	s.hasSlice, s.hasSPS, s.hasPPS = false, false, false
 }

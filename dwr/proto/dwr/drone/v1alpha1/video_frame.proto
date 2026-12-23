@@ -18,7 +18,7 @@ message VideoFrame {
   bool keyframe = 3;
   // has_parameter_sets は, このフレームが復号に必要な設定を含むかどうか. H.264 では SPS と PPS の両方.
   bool has_parameter_sets = 4;
-  // discontinuity は, このフレームの直前に失われたデータがあるかどうか. 受信側は, 次の keyframe まで復号を待つ.
+  // discontinuity は, このフレームの直前に失われたデータがあるかどうか. このフレームが keyframe であれば, このフレームから復号を始めてよい. それ以外では, 受信側は次の keyframe まで復号を待つ.
   bool discontinuity = 5;
   // data は, 映像のバイト列. 並べ方は, カメラの映像の形式 (VideoCodec) で決まる. 同じカメラでは形式が変わらないので, フレームには入れない.
   bytes data = 6;
