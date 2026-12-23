@@ -431,3 +431,29 @@ func TestCanceledLandTelemetry(t *testing.T) {
 		checkCommands(t, d, "land", 1)
 	})
 }
+
+func TestLandingEvidenceAfterLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		c.ObserveTelemetry(converted(t, "tof:10;time:5;", monotime.Now()))
+		time.Sleep(time.Second)
+		c.ResetLandingEvidence()
+		time.Sleep(2 * time.Second)
+		c.ObserveTelemetry(converted(t, "tof:10;time:5;", monotime.Now()))
+		synctest.Wait()
+		select {
+		case <-result:
+			t.Fatal("途絶の前の状態から着陸を判断しました")
+		default:
+		}
+		time.Sleep(motorStopTime)
+		c.ObserveTelemetry(converted(t, "tof:10;time:5;", monotime.Now()))
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

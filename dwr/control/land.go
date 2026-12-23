@@ -109,19 +109,27 @@ func (c *Controller) retryLand(ctx context.Context) error {
 // 応答待ちをやめた後も, 先に送った着陸が実行されたことを確認できる. isLanded は並行して呼ばれてもよく, 待たずに戻る必要がある.
 func (c *Controller) ObserveTelemetry(t *dronev1alpha1.Telemetry) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	l := c.lastLanding
-	c.mu.Unlock()
 	if t == nil || l == nil || monotime.Time(t.ReceiveMonoNs) < l.started || !l.check(t) {
 		return
 	}
+	c.lastLanding = nil
+	c.active = false
+	c.notifyRC()
+	l.cancel(errLanded)
+}
 
+// ResetLandingEvidence は, つながりが途絶えた時に着陸の判定を初めからやり直す.
+// 着陸の再送は続ける. 独自の判定関数を使う場合は, 呼び出し側がその状態を初期化する.
+func (c *Controller) ResetLandingEvidence() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lastLanding == l {
-		c.lastLanding = nil
-		c.active = false
-		c.notifyRC()
-		l.cancel(errLanded)
+	if l := c.lastLanding; l != nil {
+		l.started = monotime.Now()
+		if c.isLanded == nil {
+			l.check = NewLandedCheck()
+		}
 	}
 }
 
