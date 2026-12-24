@@ -91,7 +91,7 @@ const (
 	ConnectionState_CONNECTION_STATE_CONNECTING ConnectionState = 1
 	// CONNECTION_STATE_CONNECTED は, ドローンが応答し, その状態が届いていることを意味する.
 	ConnectionState_CONNECTION_STATE_CONNECTED ConnectionState = 2
-	// CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は接続を試み続ける.
+	// CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は, 飛行中であれば制御が終わってから接続を試み続ける.
 	ConnectionState_CONNECTION_STATE_LOST ConnectionState = 3
 )
 
@@ -145,7 +145,7 @@ const (
 	// FLIGHT_STATE_UNSPECIFIED は使用しない.
 	FlightState_FLIGHT_STATE_UNSPECIFIED FlightState = 0
 	// FLIGHT_STATE_GROUNDED は, dwr がドローンを地上にあるものとして扱う状態である. dwr は RC を送信しない.
-	// テレメトリで着陸を確認した時, またはドライバが機体との制御の終了を知らせた時にこの状態に戻る.
+	// テレメトリで着陸を確認した時, ドライバが機体の制御終了を知らせた時, または離陸が未送信と分かった時にこの状態に戻る.
 	FlightState_FLIGHT_STATE_GROUNDED FlightState = 1
 	// FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
 	// dwr はこの間も RC を送信する.
@@ -336,7 +336,7 @@ type Drone struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// id はこの dwr の実行中にドローンを識別する. dwr が CreateDrone で付与する.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// generation_id はドローンが再作成されたときや dwr が再起動したときに変更されるため, クライアントは frame_seq とクロックがいつ最初からやり直されたかを判別できる.
+	// generation_id はドローンの再作成, 設定変更による再接続, または dwr の再起動で変わる. クライアントは世代ごとに frame_seq を区別する.
 	GenerationId string `protobuf:"bytes,2,opt,name=generation_id,json=generationId,proto3" json:"generation_id,omitempty"`
 	// display_name は人向けの名前である. 空でもよい.
 	DisplayName string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
@@ -567,7 +567,7 @@ func (x *CommandFailure) GetMonoNs() int64 {
 	return 0
 }
 
-// Camera はドローンのカメラ 1 台を表す.
+// Camera はドローンのカメラ 1 台を表す. パスは "/" で始まり, dwr がマウントされているプレフィックスを含む.
 type Camera struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// id はドローン内でカメラを識別する (例えば "front").
@@ -753,7 +753,7 @@ func (x *LocalFrame) GetHorizontalDrift() bool {
 // Lease はドローン 1 台を飛行させる権利である. 一度に 1 つのクライアントが保持する.
 type Lease struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// lease_id は保持者とサーバのみが知っている. GetDrone と WatchDrones は空にする.
+	// lease_id は保持者とサーバのみが知っている. AcquireLease の応答にだけ含まれ, 他の応答では空である.
 	LeaseId string `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
 	// holder_name は人向けの名前である (例えば "autopilot" や "manual").
 	HolderName string `protobuf:"bytes,2,opt,name=holder_name,json=holderName,proto3" json:"holder_name,omitempty"`
