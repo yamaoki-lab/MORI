@@ -85,6 +85,7 @@ func (c *Controller) BeginLand(ctx context.Context) (<-chan error, error) {
 
 func (c *Controller) retryLand(ctx context.Context) error {
 	for ctx.Err() == nil {
+		// 1 回の応答待ちは再送間隔を期限にし, 着陸全体を取り消す ctx とは分ける.
 		next := time.Now().Add(c.landInterval)
 		attempt, cancel := context.WithDeadline(ctx, next)
 		err := c.driver.Land(attempt)
