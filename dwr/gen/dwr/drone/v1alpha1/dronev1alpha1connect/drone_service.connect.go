@@ -82,7 +82,7 @@ type DroneServiceClient interface {
 	ListDrones(context.Context, *connect.Request[v1alpha1.ListDronesRequest]) (*connect.Response[v1alpha1.ListDronesResponse], error)
 	// GetDrone は稼働中のドローンを 1 台返す. 不明な id の場合は NOT_FOUND を返す.
 	GetDrone(context.Context, *connect.Request[v1alpha1.GetDroneRequest]) (*connect.Response[v1alpha1.GetDroneResponse], error)
-	// WatchDrones は最初にすべての稼働中のドローンを送信し, その後は変更のたびに送信する: ドローンの追加, 変更, または削除.
+	// WatchDrones は最初に snapshot を 1 件送信し, その後はドローンの追加, 変更, または削除を送信する.
 	// 変更とは Drone の任意のフィールドであり, 接続, 飛行フェーズ, リース, および保留中のリース要求を含む.
 	WatchDrones(context.Context, *connect.Request[v1alpha1.WatchDronesRequest]) (*connect.ServerStreamForClient[v1alpha1.WatchDronesResponse], error)
 	// ListDriverTypes は CreateDrone が受け付けるドライバと, それらのデフォルト設定を返す.
@@ -347,7 +347,7 @@ type DroneServiceHandler interface {
 	ListDrones(context.Context, *connect.Request[v1alpha1.ListDronesRequest]) (*connect.Response[v1alpha1.ListDronesResponse], error)
 	// GetDrone は稼働中のドローンを 1 台返す. 不明な id の場合は NOT_FOUND を返す.
 	GetDrone(context.Context, *connect.Request[v1alpha1.GetDroneRequest]) (*connect.Response[v1alpha1.GetDroneResponse], error)
-	// WatchDrones は最初にすべての稼働中のドローンを送信し, その後は変更のたびに送信する: ドローンの追加, 変更, または削除.
+	// WatchDrones は最初に snapshot を 1 件送信し, その後はドローンの追加, 変更, または削除を送信する.
 	// 変更とは Drone の任意のフィールドであり, 接続, 飛行フェーズ, リース, および保留中のリース要求を含む.
 	WatchDrones(context.Context, *connect.Request[v1alpha1.WatchDronesRequest], *connect.ServerStream[v1alpha1.WatchDronesResponse]) error
 	// ListDriverTypes は CreateDrone が受け付けるドライバと, それらのデフォルト設定を返す.
