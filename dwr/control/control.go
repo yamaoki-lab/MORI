@@ -226,6 +226,26 @@ func (c *Controller) BeginEmergencyReporting(report func(error)) (<-chan error, 
 	return result, nil
 }
 
+// LinkClosed は, 機体に操作が届かなくなった時に RC と応答待ちを打ち切る.
+// ドライバの終了は別の goroutine で Stop を呼んで行う.
+func (c *Controller) LinkClosed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancelFlight()
+	c.notifyRC()
+}
+
+func (c *Controller) cancelFlight() {
+	c.active = false
+	c.lastLanding = nil
+	if c.takeoffCancel != nil {
+		c.takeoffCancel()
+	}
+	if c.landing != nil {
+		c.landing.cancel(ErrStopped)
+	}
+}
+
 // Stop は, 新しい命令を断り, 緊急停止の再送が終わってからドライバを止め, 全ての送信処理の終了を待つ.
 // 飛行中は最後に 0 の RC 送信を試みる. 送信が滞れば, 猶予の後にドライバを止めて送信を打ち切る.
 func (c *Controller) Stop() error {
@@ -233,15 +253,8 @@ func (c *Controller) Stop() error {
 		c.mu.Lock()
 		c.stopped = true
 		active := c.active
-		c.active = false
-		c.lastLanding = nil
+		c.cancelFlight()
 		close(c.done)
-		if c.takeoffCancel != nil {
-			c.takeoffCancel()
-		}
-		if c.landing != nil {
-			c.landing.cancel(ErrStopped)
-		}
 		c.mu.Unlock()
 		c.emergencyWG.Wait()
 		if active {

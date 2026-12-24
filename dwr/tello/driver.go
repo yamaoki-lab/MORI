@@ -36,6 +36,10 @@ const connectInterval = time.Second
 // linkTimeout は, 状態が届かなくなってから, つながりが途絶えたとみなすまでの時間. 状態は約 100 ms ごとに届く.
 const linkTimeout = 1024 * time.Millisecond
 
+// linkCloseTimeout は, LinkLost になってから制御の終了を知らせるまでの猶予.
+// Tello は命令が約 15 秒届かないと自動着陸する.
+const linkCloseTimeout = 16384 * time.Millisecond
+
 var (
 	// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
 	ErrNotStarted = errors.New("tello: 機体とつながっていません")
@@ -81,9 +85,10 @@ type Config struct {
 // 後から来た離陸は, 待たせずに ErrBusy で断る. 待たせると, 着陸の後に離陸が実行されうる.
 // 着陸は, 前の命令を待たずに割り込む.
 type Driver struct {
-	cfg             Config
-	connectInterval time.Duration
-	linkTimeout     time.Duration
+	cfg              Config
+	connectInterval  time.Duration
+	linkTimeout      time.Duration
+	linkCloseTimeout time.Duration
 
 	mu   sync.Mutex
 	link *link // つながっていない時は nil.
@@ -108,7 +113,7 @@ func New(cfg Config) *Driver {
 	case cfg.VideoPacketSize < 0:
 		cfg.VideoPacketSize = 0 // h264.NewSplitter は 0 を不明として扱う.
 	}
-	return &Driver{cfg: cfg, connectInterval: connectInterval, linkTimeout: linkTimeout}
+	return &Driver{cfg: cfg, connectInterval: connectInterval, linkTimeout: linkTimeout, linkCloseTimeout: linkCloseTimeout}
 }
 
 // Cameras は, driver.Driver を実装する.
@@ -167,7 +172,7 @@ func (d *Driver) open(sink driver.Sink) (*link, error) {
 		return nil, err
 	}
 	d.link = newLink(conn, remote.AddrPort())
-	d.link.receiveState(state, sink, d.linkTimeout)
+	d.link.receiveState(state, sink, d.linkTimeout, d.linkCloseTimeout)
 	d.link.receiveVideo(video, sink, d.cfg.VideoPacketSize)
 	go d.link.startVideo(sink, d.connectInterval)
 	return d.link, nil

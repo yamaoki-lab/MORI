@@ -90,7 +90,8 @@ type DroneServiceClient interface {
 	// CreateDrone はドローンを追加し, 接続を開始する. 接続が確立される前に返る: connection_state を監視すること.
 	// ドライバがこれ以上のドローンを許可しない場合 (実機の Tello では 1 台), RESOURCE_EXHAUSTED を返す.
 	CreateDrone(context.Context, *connect.Request[v1alpha1.CreateDroneRequest]) (*connect.Response[v1alpha1.CreateDroneResponse], error)
-	// DeleteDrone はドローンを切断して削除する. ドローンが飛行中の間は FAILED_PRECONDITION を返す: 先に着陸させること.
+	// DeleteDrone は地上のドローンを切断して削除する.
+	// TAKING_OFF, FLYING, LANDING または STOPPED では FAILED_PRECONDITION を返す.
 	DeleteDrone(context.Context, *connect.Request[v1alpha1.DeleteDroneRequest]) (*connect.Response[v1alpha1.DeleteDroneResponse], error)
 	// UpdateDroneConfig はドローンの設定を置き換える.
 	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
@@ -354,7 +355,8 @@ type DroneServiceHandler interface {
 	// CreateDrone はドローンを追加し, 接続を開始する. 接続が確立される前に返る: connection_state を監視すること.
 	// ドライバがこれ以上のドローンを許可しない場合 (実機の Tello では 1 台), RESOURCE_EXHAUSTED を返す.
 	CreateDrone(context.Context, *connect.Request[v1alpha1.CreateDroneRequest]) (*connect.Response[v1alpha1.CreateDroneResponse], error)
-	// DeleteDrone はドローンを切断して削除する. ドローンが飛行中の間は FAILED_PRECONDITION を返す: 先に着陸させること.
+	// DeleteDrone は地上のドローンを切断して削除する.
+	// TAKING_OFF, FLYING, LANDING または STOPPED では FAILED_PRECONDITION を返す.
 	DeleteDrone(context.Context, *connect.Request[v1alpha1.DeleteDroneRequest]) (*connect.Response[v1alpha1.DeleteDroneResponse], error)
 	// UpdateDroneConfig はドローンの設定を置き換える.
 	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.

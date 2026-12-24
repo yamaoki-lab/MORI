@@ -14,7 +14,7 @@ func TestRCClamp(t *testing.T) {
 }
 
 func TestLinkStateString(t *testing.T) {
-	for s, want := range map[LinkState]string{LinkUp: "up", LinkLost: "lost", 0: "unknown"} {
+	for s, want := range map[LinkState]string{LinkUp: "up", LinkLost: "lost", LinkClosed: "closed", 0: "unknown"} {
 		if got := s.String(); got != want {
 			t.Errorf("LinkState(%d).String() = %q, want %q", s, got, want)
 		}

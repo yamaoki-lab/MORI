@@ -66,6 +66,7 @@ type aircraft struct {
 	cancel                                context.CancelFunc
 	done, wake                            chan struct{}
 	closing, sdkReady, linkUp, restarting bool
+	linkClosed                            bool
 	leaseWake                             chan struct{}
 	leaseExpires                          time.Time
 	pending                               *leaseRequest

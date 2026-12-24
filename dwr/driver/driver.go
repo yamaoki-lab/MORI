@@ -90,6 +90,9 @@ const (
 	LinkUp LinkState = iota + 1
 	// LinkLost は, 機体からの状態が一定時間途絶えたことを表す.
 	LinkLost
+	// LinkClosed は, 機体の制御が終わり, 機体が自身の安全動作で止まる状態を表す.
+	// 操縦を再開するには Stop で古い通信を片付け, Start からつなぎ直す.
+	LinkClosed
 )
 
 // String は, 状態の名前を返す.
@@ -99,6 +102,8 @@ func (s LinkState) String() string {
 		return "up"
 	case LinkLost:
 		return "lost"
+	case LinkClosed:
+		return "closed"
 	default:
 		return "unknown"
 	}
