@@ -111,7 +111,7 @@ func TestRC(t *testing.T) {
 		d := &fakeDriver{takeoff: func(context.Context) error { return errSend }, sendRC: func() error { return errSend }}
 		c := newTestController(d)
 		defer c.Stop()
-		x, y := driver.RC{Forward: 1}, driver.RC{Right: -1}
+		x, y := driver.RC{Z: 1}, driver.RC{X: -1}
 		c.SendRC(x)
 		time.Sleep(2 * testResend)
 		checkCommands(t, d, "rc", 0)
@@ -190,7 +190,7 @@ func TestEmergency(t *testing.T) {
 		takeoff := make(chan error, 1)
 		go func() { takeoff <- c.Takeoff(ctx) }()
 		checkCommands(t, d, "takeoff", 1)
-		go c.SendRC(driver.RC{Up: 1})
+		go c.SendRC(driver.RC{Y: 1})
 		checkCommands(t, d, "rc", 1)
 		start := time.Now()
 		result := make(chan error, 1)
@@ -206,7 +206,7 @@ func TestEmergency(t *testing.T) {
 			t.Fatal(err)
 		}
 		release()
-		c.SendRC(driver.RC{Up: -1})
+		c.SendRC(driver.RC{Y: -1})
 		checkCommands(t, d, "rc", 1)
 		for i := 1; i < emergencyCount; i++ {
 			time.Sleep(testEmergency - time.Millisecond)
@@ -232,7 +232,7 @@ func TestStop(t *testing.T) {
 		d := &fakeDriver{stop: func() error { return errSend }}
 		c := newTestController(d)
 		c.Takeoff(t.Context())
-		c.SendRC(driver.RC{Up: 1})
+		c.SendRC(driver.RC{Y: 1})
 		c.Emergency()
 		start := time.Now()
 		if err := c.Stop(); err != errSend {
@@ -276,7 +276,7 @@ func TestStopWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go c.SendRC(driver.RC{Forward: 1})
+	go c.SendRC(driver.RC{Z: 1})
 	<-rc
 	done := make(chan error, 1)
 	go func() { done <- c.Stop() }()
@@ -372,9 +372,9 @@ func TestRCSerializationAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, second := make(chan error, 1), make(chan error, 1)
-	go func() { first <- c.SendRC(driver.RC{Forward: 1}) }()
+	go func() { first <- c.SendRC(driver.RC{Z: 1}) }()
 	<-entered
-	go func() { second <- c.SendRC(driver.RC{Up: 1}) }()
+	go func() { second <- c.SendRC(driver.RC{Y: 1}) }()
 	select {
 	case <-entered:
 		t.Fatal("前の RC が戻る前に次の RC を送りました")
@@ -411,7 +411,7 @@ func TestStopNeutralAfterInFlightRC(t *testing.T) {
 	if err := c.Takeoff(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	go c.SendRC(driver.RC{Forward: 1})
+	go c.SendRC(driver.RC{Z: 1})
 	<-entered
 	done := make(chan error, 1)
 	go func() { done <- c.Stop() }()

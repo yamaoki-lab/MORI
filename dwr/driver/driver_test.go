@@ -6,8 +6,8 @@ import (
 )
 
 func TestRCClamp(t *testing.T) {
-	got := RC{Right: 1.5, Forward: -2, Up: 0.25, Yaw: math.NaN()}.Clamp()
-	want := RC{Right: 1, Forward: -1, Up: 0.25, Yaw: 0}
+	got := RC{X: 1.5, Z: -2, Y: 0.25, Yaw: math.NaN()}.Clamp()
+	want := RC{X: 1, Z: -1, Y: 0.25, Yaw: 0}
 	if got != want {
 		t.Errorf("Clamp() = %+v, want %+v", got, want)
 	}

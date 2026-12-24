@@ -63,7 +63,7 @@ func newDriver(t *testing.T) *Driver {
 
 func TestTelemetryAxes(t *testing.T) {
 	m := flyingModel(t)
-	m.SetRC(driver.RC{Forward: 1})
+	m.SetRC(driver.RC{Z: 1})
 	m.Step(250 * time.Millisecond)
 	s := m.State()
 	tel := telemetryState(s)
@@ -79,7 +79,7 @@ func TestTelemetryAxes(t *testing.T) {
 		near(t, tt.actual.Z, tt.want.Z, 1e-10)
 	}
 	tel = telemetryState(State{
-		Attitude: attitude(math.Pi/2, 0, 0), VelocityMPS: Vector3{X: -2},
+		Attitude: attitude(-math.Pi/2, 0, 0), VelocityMPS: Vector3{X: -2},
 		PositionM: Vector3{Y: 1.18}, GroundDistanceM: 1.23, BatteryPercent: 57.3, MotorTimeS: 12.9,
 	})
 	near(t, tel.GetHeightM(), 1.18, 1e-10)
@@ -248,7 +248,7 @@ func TestStopWaitsForSink(t *testing.T) {
 			t.Fatal("送出処理の終了前に Stop が戻りました.")
 		default:
 		}
-		if err := d.SendRC(driver.RC{Up: 1}); !errors.Is(err, ErrNotStarted) {
+		if err := d.SendRC(driver.RC{Y: 1}); !errors.Is(err, ErrNotStarted) {
 			t.Error("Stop の処理中に RC を受け付けました.")
 		}
 		close(release)
@@ -275,7 +275,7 @@ func TestStopWaitsForSink(t *testing.T) {
 		if err := d.Stop(); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.SendRC(driver.RC{Up: 1}); !errors.Is(err, ErrNotStarted) {
+		if err := d.SendRC(driver.RC{Y: 1}); !errors.Is(err, ErrNotStarted) {
 			t.Fatal("Stop の後に RC を受け付けました.")
 		}
 	})
@@ -321,7 +321,7 @@ func TestControlIntegration(t *testing.T) {
 		if err := c.Takeoff(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.SendRC(driver.RC{Forward: 1}); err != nil {
+		if err := c.SendRC(driver.RC{Z: 1}); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(400 * time.Millisecond)
@@ -337,7 +337,7 @@ func TestControlIntegration(t *testing.T) {
 		}
 		synctest.Wait()
 		count := d.rcCalls.Load()
-		c.SendRC(driver.RC{Up: 1})
+		c.SendRC(driver.RC{Y: 1})
 		time.Sleep(2 * time.Second)
 		if d.rcCalls.Load() != count {
 			t.Fatal("着陸後に RC が送られています.")
