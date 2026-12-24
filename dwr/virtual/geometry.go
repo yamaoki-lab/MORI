@@ -22,9 +22,9 @@ func (q Quaternion) rotate(v Vector3) Vector3 {
 	return Vector3{r.X, r.Y, r.Z}
 }
 
-// attitude は, 固有 YXZ 順で, 右旋回, 機首上げ, 右側を下げる向きを正とする.
+// attitude は, 固有 YXZ 順で, 左旋回, 機首上げ, 右側を下げる向きを正とする.
 func attitude(yaw, pitch, roll float64) Quaternion {
-	sy, cy := math.Sincos(-yaw / 2)
+	sy, cy := math.Sincos(yaw / 2)
 	sp, cp := math.Sincos(-pitch / 2)
 	sr, cr := math.Sincos(roll / 2)
 	return (Quaternion{Y: sy, W: cy}).mul(Quaternion{X: sp, W: cp}).mul(Quaternion{Z: sr, W: cr})

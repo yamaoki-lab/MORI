@@ -73,7 +73,7 @@ func TestGroundAndTakeoff(t *testing.T) {
 	if err := m.Land(); !errors.Is(err, ErrFlightState) {
 		t.Fatal("地上で着陸の命令を受け付けました.")
 	}
-	m.SetRC(driver.RC{Right: 1, Forward: 1, Up: 1, Yaw: 1})
+	m.SetRC(driver.RC{X: 1, Z: 1, Y: 1, Yaw: 1})
 	m.Step(time.Second)
 	s := m.State()
 	if s.Phase != Grounded || s.PositionM != (Vector3{}) || s.VelocityMPS != (Vector3{}) || s.Attitude != (Quaternion{W: 1}) || s.MotorsOn || s.MotorTimeS != 0 || s.BatteryPercent >= 100 {
@@ -105,7 +105,7 @@ func TestGroundAndTakeoff(t *testing.T) {
 
 func TestRCResponse(t *testing.T) {
 	m := flyingModel(t)
-	m.SetRC(driver.RC{Forward: 1})
+	m.SetRC(driver.RC{Z: 1})
 	m.Step(250 * time.Millisecond)
 	s := m.State()
 	near(t, s.VelocityMPS.Z, 1-math.Exp(-1), 1e-10)
@@ -124,15 +124,15 @@ func TestRCResponse(t *testing.T) {
 	}
 
 	m = flyingModel(t)
-	m.SetRC(driver.RC{Right: 2})
+	m.SetRC(driver.RC{X: 2})
 	m.Step(250 * time.Millisecond)
 	s = m.State()
-	near(t, s.VelocityMPS.X, -(1 - math.Exp(-1)), 1e-10)
-	if s.Attitude.rotate(Vector3{Y: 1}).X >= 0 {
-		t.Fatal("右への加速で右側が下がりませんでした.")
+	near(t, s.VelocityMPS.X, 1-math.Exp(-1), 1e-10)
+	if s.Attitude.rotate(Vector3{Y: 1}).X <= 0 {
+		t.Fatal("左への加速で左側が下がりませんでした")
 	}
 	m = flyingModel(t)
-	m.SetRC(driver.RC{Up: 1})
+	m.SetRC(driver.RC{Y: 1})
 	m.Step(250 * time.Millisecond)
 	near(t, m.State().VelocityMPS.Y, 1-math.Exp(-1), 1e-10)
 }
@@ -144,7 +144,7 @@ func TestAttitudeAxes(t *testing.T) {
 	}{
 		{attitude(0, math.Pi/2, 0), Vector3{Z: 1}, Vector3{Y: 1}},
 		{attitude(0, 0, math.Pi/2), Vector3{X: -1}, Vector3{Y: -1}},
-		{attitude(math.Pi/2, 0, 0), Vector3{Z: 1}, Vector3{X: -1}},
+		{attitude(math.Pi/2, 0, 0), Vector3{Z: 1}, Vector3{X: 1}},
 		{attitude(math.Pi/2, math.Pi/2, 0), Vector3{Z: 1}, Vector3{Y: 1}},
 		{attitude(0, math.Pi/2, math.Pi/2), Vector3{X: 1}, Vector3{Z: -1}},
 	} {
@@ -157,19 +157,19 @@ func TestAttitudeAxes(t *testing.T) {
 	m.SetRC(driver.RC{Yaw: 1})
 	m.Step(200 * time.Millisecond)
 	s := m.State()
-	if s.AngularVelocity.Y >= 0 || s.Attitude.rotate(Vector3{Z: 1}).X >= 0 {
-		t.Fatal("正のヨーで右旋回しませんでした.")
+	if s.AngularVelocity.Y <= 0 || s.Attitude.rotate(Vector3{Z: 1}).X <= 0 {
+		t.Fatal("正のヨーで左旋回しませんでした")
 	}
 	yaw := m.p.YawRateRadPS * (0.2 - m.p.YawTauS*(1-math.Exp(-0.2/m.p.YawTauS)))
-	near(t, s.Attitude.rotate(Vector3{Z: 1}).X, -math.Sin(yaw), 1e-10)
+	near(t, s.Attitude.rotate(Vector3{Z: 1}).X, math.Sin(yaw), 1e-10)
 	near(t, s.Attitude.rotate(Vector3{Z: 1}).Z, math.Cos(yaw), 1e-10)
 	m.Step(999 * time.Millisecond)
 	m.SetRC(driver.RC{})
 	m.Step(2 * time.Second)
-	m.SetRC(driver.RC{Forward: 1})
+	m.SetRC(driver.RC{Z: 1})
 	m.Step(time.Second)
 	s = m.State()
-	if s.VelocityMPS.X >= -0.8 {
+	if s.VelocityMPS.X <= 0.8 {
 		t.Fatalf("旋回後に機首の向きに進みませんでした: %+v", s.VelocityMPS)
 	}
 }
@@ -185,7 +185,7 @@ func TestTiltLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Step(2 * time.Second)
-	m.SetRC(driver.RC{Right: 1, Forward: 1})
+	m.SetRC(driver.RC{X: 1, Z: 1})
 	m.Step(10 * time.Millisecond)
 	q := m.State().Attitude
 	if angle := 2 * math.Acos(q.W); angle > 0.101 || angle < 0.07 {
@@ -197,7 +197,7 @@ func TestLandingAndEmergency(t *testing.T) {
 	for _, command := range []string{"land", "emergency", "down"} {
 		t.Run(command, func(t *testing.T) {
 			m := flyingModel(t)
-			m.SetRC(driver.RC{Forward: 1, Up: 1})
+			m.SetRC(driver.RC{Z: 1, Y: 1})
 			m.Step(time.Second)
 			before := m.State()
 			switch command {
@@ -205,7 +205,7 @@ func TestLandingAndEmergency(t *testing.T) {
 				if err := m.Land(); err != nil {
 					t.Fatal(err)
 				}
-				m.SetRC(driver.RC{Up: 1, Forward: 1})
+				m.SetRC(driver.RC{Y: 1, Z: 1})
 				m.Step(100 * time.Millisecond)
 				if s := m.State(); s.Phase != Landing || s.VelocityMPS.Y >= 0 || s.VelocityMPS.Z >= before.VelocityMPS.Z || !s.MotorsOn {
 					t.Fatalf("降下していません: %+v", s)
@@ -219,9 +219,9 @@ func TestLandingAndEmergency(t *testing.T) {
 				m.Step(100 * time.Millisecond)
 				m.Emergency()
 				near(t, m.State().VelocityMPS.Y, before.VelocityMPS.Y-gravity*0.1, 1e-10)
-				m.SetRC(driver.RC{Up: 1})
+				m.SetRC(driver.RC{Y: 1})
 			case "down":
-				m.SetRC(driver.RC{Up: -1})
+				m.SetRC(driver.RC{Y: -1})
 			}
 			for range 1000 {
 				m.Step(10 * time.Millisecond)
@@ -238,7 +238,7 @@ func TestLandingAndEmergency(t *testing.T) {
 			} else if s.MotorTimeS <= before.MotorTimeS {
 				t.Fatal("降下中のモータ時間が増えませんでした.")
 			}
-			m.SetRC(driver.RC{Right: 1, Up: 1, Yaw: 1})
+			m.SetRC(driver.RC{X: 1, Y: 1, Yaw: 1})
 			m.Step(time.Second)
 			if after := m.State(); after.PositionM != s.PositionM || after.MotorTimeS != s.MotorTimeS || after.MotorsOn || after.Phase != Grounded {
 				t.Fatal("接地後に RC で動いています.")
@@ -248,14 +248,14 @@ func TestLandingAndEmergency(t *testing.T) {
 }
 
 func TestReplayRC(t *testing.T) {
-	samples := []RCSample{{0, driver.RC{Forward: 1}}, {500 * time.Millisecond, driver.RC{Right: 1}}, {time.Second, driver.RC{}}}
+	samples := []RCSample{{0, driver.RC{Z: 1}}, {500 * time.Millisecond, driver.RC{X: 1}}, {time.Second, driver.RC{}}}
 	first, second := flyingModel(t), flyingModel(t)
 	a, err := ReplayRC(first, samples)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, err := ReplayRC(second, samples)
-	if err != nil || !reflect.DeepEqual(a, b) || a[1].State.PositionM.Z <= 0 || a[2].State.PositionM.X >= 0 || a[2].At != time.Second {
+	if err != nil || !reflect.DeepEqual(a, b) || a[1].State.PositionM.Z <= 0 || a[2].State.PositionM.X <= 0 || a[2].At != time.Second {
 		t.Fatalf("再生結果が正しくありません: %+v, %v", a, err)
 	}
 	before := first.State()

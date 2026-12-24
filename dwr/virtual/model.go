@@ -21,7 +21,7 @@ const (
 type Parameters struct {
 	Name            string `json:"name"`
 	SemanticVersion string `json:"semantic_version"`
-	// 最大の水平速度 (m/s) と鉛直速度 (m/s), 右旋回の角速度 (rad/s).
+	// 最大の水平速度 (m/s) と鉛直速度 (m/s), 旋回の角速度 (rad/s).
 	HorizontalSpeedMPS float64 `json:"horizontal_speed_mps"`
 	VerticalSpeedMPS   float64 `json:"vertical_speed_mps"`
 	YawRateRadPS       float64 `json:"yaw_rate_rad_ps"`
@@ -288,9 +288,9 @@ func (m *SimpleModel) stepFlight(dt float64, landing bool) {
 	heading := attitude(m.yaw+dyaw/2, 0, 0)
 	m.yaw = math.Remainder(m.yaw+dyaw, 2*math.Pi)
 	// 水平速度はヨーに合わせ, 最大速度に収まるようにする. 上下は鉛直方向.
-	horizontal := Vector3{X: -rc.Right, Z: rc.Forward}
+	horizontal := Vector3{X: rc.X, Z: rc.Z}
 	target := heading.rotate(horizontal.scale(m.p.HorizontalSpeedMPS / max(1, math.Hypot(horizontal.X, horizontal.Z))))
-	target.Y = rc.Up * m.p.VerticalSpeedMPS
+	target.Y = rc.Y * m.p.VerticalSpeedMPS
 	if landing {
 		target.Y = -m.p.LandingSpeedMPS
 		s.VelocityMPS.Y = target.Y

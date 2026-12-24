@@ -33,12 +33,12 @@ func TestLandRetry(t *testing.T) {
 		c := newTestController(d)
 		defer c.Stop()
 		c.Takeoff(t.Context())
-		c.SendRC(driver.RC{Forward: 1})
+		c.SendRC(driver.RC{Z: 1})
 		start := time.Now()
 		result := asyncLand(c, t.Context())
 		checkCommands(t, d, "land", 1)
 		checkCommands(t, d, "rc", 2)
-		c.SendRC(driver.RC{Right: 1})
+		c.SendRC(driver.RC{X: 1})
 		for i := 1; i < 3; i++ {
 			time.Sleep(testLand - time.Millisecond)
 			checkCommands(t, d, "land", i)
@@ -64,7 +64,7 @@ func TestLandRetry(t *testing.T) {
 				t.Errorf("着陸中の RC = %+v", sent.rc)
 			}
 		}
-		c.SendRC(driver.RC{Up: 1})
+		c.SendRC(driver.RC{Y: 1})
 		time.Sleep(3 * testResend)
 		checkCommands(t, d, "rc", len(rc))
 		checkCommands(t, d, "land", 4)
@@ -110,7 +110,7 @@ func TestSafetyInterrupt(t *testing.T) {
 			takeoff := make(chan error, 1)
 			go func() { takeoff <- c.Takeoff(ctx) }()
 			waitSignal(t, ctx, takeoffSent)
-			go c.SendRC(driver.RC{Up: 1})
+			go c.SendRC(driver.RC{Y: 1})
 			waitSignal(t, ctx, rcSent)
 			result := make(chan error, 1)
 			go func() {
@@ -210,7 +210,7 @@ func TestLandEnds(t *testing.T) {
 					if len(d.commands("rc")) <= count {
 						t.Error("着陸をやめた後に 0 が再送されません")
 					}
-					x := driver.RC{Forward: 1}
+					x := driver.RC{Z: 1}
 					c.SendRC(x)
 					sent := d.commands("rc")
 					if sent[len(sent)-1].rc != x {
@@ -324,7 +324,7 @@ func TestLandTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		count := len(d.commands("rc"))
-		c.SendRC(driver.RC{Up: 1})
+		c.SendRC(driver.RC{Y: 1})
 		time.Sleep(3 * testLand)
 		checkCommands(t, d, "land", 2)
 		checkCommands(t, d, "rc", count)
@@ -425,7 +425,7 @@ func TestCanceledLandTelemetry(t *testing.T) {
 		}
 		observeGround(t, c)
 		count := len(d.commands("rc"))
-		c.SendRC(driver.RC{Forward: 1})
+		c.SendRC(driver.RC{Z: 1})
 		time.Sleep(2 * testResend)
 		checkCommands(t, d, "rc", count)
 		checkCommands(t, d, "land", 1)

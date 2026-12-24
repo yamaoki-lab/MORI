@@ -24,7 +24,7 @@ func TestTelloControl(t *testing.T) {
 	if err := c.Takeoff(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SendRC(driver.RC{Forward: 0.5}); err != nil {
+	if err := c.SendRC(driver.RC{Z: 0.5}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait(t, "rc 0 50 0 0", 1)
