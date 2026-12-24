@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/control"
+	"github.com/yamaoki-lab/MORI/dwr/driver"
 	pb "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 )
@@ -50,12 +51,30 @@ func (f *Fleet) Takeoff(ctx context.Context, id, leaseID string) error {
 	e.state.FlightState = takingOff
 	e.operations.Go(func() {
 		defer cancel()
-		<-result
+		err := <-result
+		at := monotime.Now()
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if !e.closing && e.flightEpoch == epoch {
-			e.takeoffFinished = true
+		if e.closing || e.flightEpoch != epoch {
+			return
+		}
+		e.takeoffFinished = true
+		if err == nil {
 			e.maybeFlying()
+			return
+		}
+		e.recordCommandFailure(pb.Command_COMMAND_TAKEOFF, err, at)
+		switch {
+		case errors.Is(err, driver.ErrNotSent):
+			e.normal, e.override = rcSlot{}, rcSlot{}
+			e.state.OverrideActive = false
+			e.setGrounded()
+		case e.airborneObserved:
+			e.maybeFlying()
+		default:
+			if e.beginLand() != nil {
+				f.changed(e)
+			}
 		}
 	})
 	f.changed(e)
@@ -78,12 +97,12 @@ func (e *aircraft) beginLand() error {
 	if e.state.FlightState == landing {
 		return nil
 	}
-	result, err := e.control.BeginLand(e.ctx)
+	epoch := e.flightEpoch + 1
+	result, err := e.control.BeginLandReporting(e.ctx, e.reportCommandFailures(pb.Command_COMMAND_LAND, epoch))
 	if err != nil {
 		return err
 	}
-	e.flightEpoch++
-	epoch := e.flightEpoch
+	e.flightEpoch = epoch
 	e.state.FlightState = landing
 	e.revoke(time.Now(), ErrLease)
 	e.fleet.changed(e)
@@ -107,12 +126,13 @@ func (f *Fleet) Emergency(id string) error {
 		f.mu.Unlock()
 		return err
 	}
-	result, err := e.control.BeginEmergency()
+	epoch := e.flightEpoch + 1
+	result, err := e.control.BeginEmergencyReporting(e.reportCommandFailures(pb.Command_COMMAND_EMERGENCY, epoch))
 	if err != nil {
 		f.mu.Unlock()
 		return err
 	}
-	e.flightEpoch++
+	e.flightEpoch = epoch
 	e.state.FlightState = stopped
 	e.flightStarted = monotime.Now()
 	e.stoppedCheck = control.NewLandedCheck()
@@ -120,6 +140,26 @@ func (f *Fleet) Emergency(id string) error {
 	f.changed(e)
 	f.mu.Unlock()
 	return <-result
+}
+
+// reportCommandFailures は, その操作が現在の操作である間にコマンドの試行が失敗した時に監視側へ知らせる.
+func (e *aircraft) reportCommandFailures(command pb.Command, epoch uint64) func(error) {
+	return func(err error) {
+		at := monotime.Now()
+		f := e.fleet
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !e.closing && e.flightEpoch == epoch {
+			e.recordCommandFailure(command, err, at)
+			f.changed(e)
+		}
+	}
+}
+
+func (e *aircraft) recordCommandFailure(command pb.Command, err error, at monotime.Time) {
+	if last := e.state.LastCommandFailure; last == nil || int64(at) >= last.MonoNs {
+		e.state.LastCommandFailure = &pb.CommandFailure{Command: command, Message: err.Error(), MonoNs: int64(at)}
+	}
 }
 
 // linkFailed は, 通信が途絶えた時の安全処理. 受信 goroutine から呼んでも応答待ちや Stop を行わない.

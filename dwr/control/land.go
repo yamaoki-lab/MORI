@@ -31,6 +31,12 @@ func (c *Controller) Land(ctx context.Context) error {
 
 // BeginLand は, 着陸を開始して操作を止め, 再送は別の goroutine で行う.
 func (c *Controller) BeginLand(ctx context.Context) (<-chan error, error) {
+	return c.BeginLandReporting(ctx, nil)
+}
+
+// BeginLandReporting は, BeginLand と同じ操作を行い, 失敗した試行ごとに report を呼ぶ.
+// 着陸全体を取り消した時と, 再送間隔内に応答が無かっただけの時は呼ばない. 機体は着陸し終えてから応答するためである.
+func (c *Controller) BeginLandReporting(ctx context.Context, report func(error)) (<-chan error, error) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -68,7 +74,7 @@ func (c *Controller) BeginLand(ctx context.Context) (<-chan error, error) {
 	go func() {
 		defer c.wg.Done()
 		defer cancel(nil)
-		err := c.retryLand(ctx)
+		err := c.retryLand(ctx, report)
 		c.mu.Lock()
 		c.landing = nil
 		if errors.Is(err, errLanded) {
@@ -83,7 +89,7 @@ func (c *Controller) BeginLand(ctx context.Context) (<-chan error, error) {
 	return result, nil
 }
 
-func (c *Controller) retryLand(ctx context.Context) error {
+func (c *Controller) retryLand(ctx context.Context, report func(error)) error {
 	for ctx.Err() == nil {
 		// 1 回の応答待ちは再送間隔を期限にし, 着陸全体を取り消す ctx とは分ける.
 		next := time.Now().Add(c.landInterval)
@@ -94,6 +100,8 @@ func (c *Controller) retryLand(ctx context.Context) error {
 			c.mu.Lock()
 			c.lastLandAck = monotime.Now()
 			c.mu.Unlock()
+		} else if ctx.Err() == nil && report != nil && (errors.Is(err, driver.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded)) {
+			report(err)
 		}
 		// すぐにエラーが返っても, 次の送信は前の送信から所定の間隔を空ける.
 		timer := time.NewTimer(time.Until(next))
