@@ -96,10 +96,13 @@ type DroneServiceClient interface {
 	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
 	UpdateDroneConfig(context.Context, *connect.Request[v1alpha1.UpdateDroneConfigRequest]) (*connect.Response[v1alpha1.UpdateDroneConfigResponse], error)
 	// Takeoff は離陸を開始する. リースの保持者のみが送信できる.
-	// 高度に到達したときではなく, ドローンに指示を送った時点で返る: flight_state を監視すること.
+	// 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
+	// 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
 	Takeoff(context.Context, *connect.Request[v1alpha1.TakeoffRequest]) (*connect.Response[v1alpha1.TakeoffResponse], error)
-	// Land は着陸を開始し, 着陸が確認されるまで再送する. どのクライアントも送信できる.
-	// リースを解放し, RC を停止する.
+	// Land は着陸を受け付けた時点で返る. どのクライアントも送信できる.
+	// 要求の終了後も, 着陸をテレメトリで確かめるまで, 送信ごとに期限を設けて再送する.
+	// リースを解放し, 飛行中は保持者の RC に代わって 0 を送り続ける.
+	// LANDING または STOPPED の間はリースを取得できない.
 	Land(context.Context, *connect.Request[v1alpha1.LandRequest]) (*connect.Response[v1alpha1.LandResponse], error)
 	// Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
 	// リースを解放し, RC を停止する.
@@ -357,10 +360,13 @@ type DroneServiceHandler interface {
 	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
 	UpdateDroneConfig(context.Context, *connect.Request[v1alpha1.UpdateDroneConfigRequest]) (*connect.Response[v1alpha1.UpdateDroneConfigResponse], error)
 	// Takeoff は離陸を開始する. リースの保持者のみが送信できる.
-	// 高度に到達したときではなく, ドローンに指示を送った時点で返る: flight_state を監視すること.
+	// 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
+	// 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
 	Takeoff(context.Context, *connect.Request[v1alpha1.TakeoffRequest]) (*connect.Response[v1alpha1.TakeoffResponse], error)
-	// Land は着陸を開始し, 着陸が確認されるまで再送する. どのクライアントも送信できる.
-	// リースを解放し, RC を停止する.
+	// Land は着陸を受け付けた時点で返る. どのクライアントも送信できる.
+	// 要求の終了後も, 着陸をテレメトリで確かめるまで, 送信ごとに期限を設けて再送する.
+	// リースを解放し, 飛行中は保持者の RC に代わって 0 を送り続ける.
+	// LANDING または STOPPED の間はリースを取得できない.
 	Land(context.Context, *connect.Request[v1alpha1.LandRequest]) (*connect.Response[v1alpha1.LandResponse], error)
 	// Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
 	// リースを解放し, RC を停止する.
