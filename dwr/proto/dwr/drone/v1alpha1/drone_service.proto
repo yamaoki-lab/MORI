@@ -41,7 +41,8 @@ service DroneService {
   // ドライバがこれ以上のドローンを許可しない場合 (実機の Tello では 1 台), RESOURCE_EXHAUSTED を返す.
   rpc CreateDrone(CreateDroneRequest) returns (CreateDroneResponse);
 
-  // DeleteDrone はドローンを切断して削除する. ドローンが飛行中の間は FAILED_PRECONDITION を返す: 先に着陸させること.
+  // DeleteDrone は地上のドローンを切断して削除する.
+  // TAKING_OFF, FLYING, LANDING または STOPPED では FAILED_PRECONDITION を返す.
   rpc DeleteDrone(DeleteDroneRequest) returns (DeleteDroneResponse);
 
   // UpdateDroneConfig はドローンの設定を置き換える.
@@ -160,7 +161,8 @@ enum ConnectionState {
 enum FlightState {
   // FLIGHT_STATE_UNSPECIFIED は使用しない.
   FLIGHT_STATE_UNSPECIFIED = 0;
-  // FLIGHT_STATE_GROUNDED は, ドローンが地上にあることを意味する. dwr は RC を送信しない.
+  // FLIGHT_STATE_GROUNDED は, dwr がドローンを地上にあるものとして扱う状態である. dwr は RC を送信しない.
+  // テレメトリで着陸を確認した時, またはドライバが機体との制御の終了を知らせた時にこの状態に戻る.
   FLIGHT_STATE_GROUNDED = 1;
   // FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
   // dwr はこの間も RC を送信する.
