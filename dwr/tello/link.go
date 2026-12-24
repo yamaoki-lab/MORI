@@ -119,12 +119,12 @@ func (l *link) request(ctx context.Context, cmd string, urgent bool) error {
 	l.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		l.mu.Unlock()
-		return err
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, err)
 	}
 	// 映像の応答待ちよりも操縦を優先する. streamon は他の命令を打ち切らない.
 	if l.pending != nil && !urgent && !(cmd == "takeoff" && l.pending.command == "streamon") {
 		l.mu.Unlock()
-		return ErrBusy
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrBusy)
 	}
 	l.supersede(c)
 	// ロックしたまま送り, 送る順番と pending の順番を揃える.
@@ -177,14 +177,14 @@ func (l *link) finish(c *call) {
 func (l *link) send(cmd string) error {
 	_, err := l.conn.WriteToUDPAddrPort([]byte(cmd), l.remote)
 	if errors.Is(err, net.ErrClosed) {
-		return ErrNotStarted
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrNotStarted)
 	}
 	return sendError(cmd, err)
 }
 
 func sendError(cmd string, err error) error {
 	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
-		return fmt.Errorf("%w: %s: %w", ErrNoRoute, cmd, err)
+		return fmt.Errorf("%w: %w: %s: %w", driver.ErrNotSent, ErrNoRoute, cmd, err)
 	}
 	if err != nil {
 		return fmt.Errorf("tello: %s を送れませんでした: %w", cmd, err)
