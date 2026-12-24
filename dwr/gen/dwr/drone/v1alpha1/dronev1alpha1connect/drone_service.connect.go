@@ -94,9 +94,11 @@ type DroneServiceClient interface {
 	// TAKING_OFF, FLYING, LANDING または STOPPED では FAILED_PRECONDITION を返す.
 	DeleteDrone(context.Context, *connect.Request[v1alpha1.DeleteDroneRequest]) (*connect.Response[v1alpha1.DeleteDroneResponse], error)
 	// UpdateDroneConfig はドローンの設定を置き換える.
-	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
+	// 正規化後の設定が変わらなければそのまま返す. 設定が異なり GROUNDED 以外の場合は FAILED_PRECONDITION を返す.
+	// 設定変更で再接続すると id は保ち, generation_id を更新する. 配信側は新しい世代で frame_seq を数え直す.
 	UpdateDroneConfig(context.Context, *connect.Request[v1alpha1.UpdateDroneConfigRequest]) (*connect.Response[v1alpha1.UpdateDroneConfigResponse], error)
 	// Takeoff は離陸を開始する. リースの保持者のみが送信できる.
+	// GROUNDED 以外では FAILED_PRECONDITION を返す.
 	// 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
 	// 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
 	Takeoff(context.Context, *connect.Request[v1alpha1.TakeoffRequest]) (*connect.Response[v1alpha1.TakeoffResponse], error)
@@ -111,11 +113,15 @@ type DroneServiceClient interface {
 	// AcquireLease はドローンを飛行させる権利を取得する.
 	// 保持者がいない場合, または保持者のポリシーが ALLOW の場合は, ただちに成功する.
 	// ASK の場合は, 保持者が応答するか要求がタイムアウトするまで待機し, 保持者が拒否すると PERMISSION_DENIED を返す.
-	// LOCK の場合は FAILED_PRECONDITION を返す.
+	// LOCK, LANDING, STOPPED, または別の要求がすでに保留中の場合は FAILED_PRECONDITION を返す.
+	// take_on_timeout が false のまま要求が時間切れになると DEADLINE_EXCEEDED を返す.
+	// Land や Emergency によって保持者のリースが解除された場合, 保留中の要求は PERMISSION_DENIED で終了する.
+	// policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
 	AcquireLease(context.Context, *connect.Request[v1alpha1.AcquireLeaseRequest]) (*connect.Response[v1alpha1.AcquireLeaseResponse], error)
 	// ReleaseLease はリースを放棄する. 他の誰かが取得するまでドローンはホバリングする.
 	ReleaseLease(context.Context, *connect.Request[v1alpha1.ReleaseLeaseRequest]) (*connect.Response[v1alpha1.ReleaseLeaseResponse], error)
 	// SetLeasePolicy は呼び出し元が保持しているリースのポリシーを変更する.
+	// policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
 	SetLeasePolicy(context.Context, *connect.Request[v1alpha1.SetLeasePolicyRequest]) (*connect.Response[v1alpha1.SetLeasePolicyResponse], error)
 	// AnswerLeaseRequest は呼び出し元が保持しているリースに対する保留中の要求に応答する.
 	AnswerLeaseRequest(context.Context, *connect.Request[v1alpha1.AnswerLeaseRequestRequest]) (*connect.Response[v1alpha1.AnswerLeaseRequestResponse], error)
@@ -359,9 +365,11 @@ type DroneServiceHandler interface {
 	// TAKING_OFF, FLYING, LANDING または STOPPED では FAILED_PRECONDITION を返す.
 	DeleteDrone(context.Context, *connect.Request[v1alpha1.DeleteDroneRequest]) (*connect.Response[v1alpha1.DeleteDroneResponse], error)
 	// UpdateDroneConfig はドローンの設定を置き換える.
-	// 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
+	// 正規化後の設定が変わらなければそのまま返す. 設定が異なり GROUNDED 以外の場合は FAILED_PRECONDITION を返す.
+	// 設定変更で再接続すると id は保ち, generation_id を更新する. 配信側は新しい世代で frame_seq を数え直す.
 	UpdateDroneConfig(context.Context, *connect.Request[v1alpha1.UpdateDroneConfigRequest]) (*connect.Response[v1alpha1.UpdateDroneConfigResponse], error)
 	// Takeoff は離陸を開始する. リースの保持者のみが送信できる.
+	// GROUNDED 以外では FAILED_PRECONDITION を返す.
 	// 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
 	// 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
 	Takeoff(context.Context, *connect.Request[v1alpha1.TakeoffRequest]) (*connect.Response[v1alpha1.TakeoffResponse], error)
@@ -376,11 +384,15 @@ type DroneServiceHandler interface {
 	// AcquireLease はドローンを飛行させる権利を取得する.
 	// 保持者がいない場合, または保持者のポリシーが ALLOW の場合は, ただちに成功する.
 	// ASK の場合は, 保持者が応答するか要求がタイムアウトするまで待機し, 保持者が拒否すると PERMISSION_DENIED を返す.
-	// LOCK の場合は FAILED_PRECONDITION を返す.
+	// LOCK, LANDING, STOPPED, または別の要求がすでに保留中の場合は FAILED_PRECONDITION を返す.
+	// take_on_timeout が false のまま要求が時間切れになると DEADLINE_EXCEEDED を返す.
+	// Land や Emergency によって保持者のリースが解除された場合, 保留中の要求は PERMISSION_DENIED で終了する.
+	// policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
 	AcquireLease(context.Context, *connect.Request[v1alpha1.AcquireLeaseRequest]) (*connect.Response[v1alpha1.AcquireLeaseResponse], error)
 	// ReleaseLease はリースを放棄する. 他の誰かが取得するまでドローンはホバリングする.
 	ReleaseLease(context.Context, *connect.Request[v1alpha1.ReleaseLeaseRequest]) (*connect.Response[v1alpha1.ReleaseLeaseResponse], error)
 	// SetLeasePolicy は呼び出し元が保持しているリースのポリシーを変更する.
+	// policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
 	SetLeasePolicy(context.Context, *connect.Request[v1alpha1.SetLeasePolicyRequest]) (*connect.Response[v1alpha1.SetLeasePolicyResponse], error)
 	// AnswerLeaseRequest は呼び出し元が保持しているリースに対する保留中の要求に応答する.
 	AnswerLeaseRequest(context.Context, *connect.Request[v1alpha1.AnswerLeaseRequestRequest]) (*connect.Response[v1alpha1.AnswerLeaseRequestResponse], error)
