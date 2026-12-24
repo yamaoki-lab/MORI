@@ -26,7 +26,7 @@ service DroneService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 
-  // WatchDrones は最初にすべての稼働中のドローンを送信し, その後は変更のたびに送信する: ドローンの追加, 変更, または削除.
+  // WatchDrones は最初に snapshot を 1 件送信し, その後はドローンの追加, 変更, または削除を送信する.
   // 変更とは Drone の任意のフィールドであり, 接続, 飛行フェーズ, リース, および保留中のリース要求を含む.
   rpc WatchDrones(WatchDronesRequest) returns (stream WatchDronesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -350,7 +350,16 @@ message WatchDronesResponse {
     Drone drone = 1;
     // removed_id は削除されたドローンの id である.
     string removed_id = 2;
+    // snapshot は, 購読を始めた時点の全てのドローンである. 最初のメッセージとして必ず 1 回送る (0 台でも送る).
+    // 受け手は, 手元の一覧をこれで丸ごと置き換える.
+    DroneSnapshot snapshot = 3;
   }
+}
+
+// DroneSnapshot は, ある時点で稼働中の全てのドローンである.
+message DroneSnapshot {
+  // drones は, 作成された順に並べた全てのドローンである.
+  repeated Drone drones = 1;
 }
 
 // ListDriverTypesRequest は ListDriverTypes のリクエストである.

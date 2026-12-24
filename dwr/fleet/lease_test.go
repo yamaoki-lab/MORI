@@ -67,8 +67,9 @@ func TestLeasePolicies(t *testing.T) {
 		}
 		watch, done := f.WatchDrones()
 		defer done()
-		if (<-watch).GetDrone().Lease.LeaseId != "" {
-			t.Fatal("監視にリース ID が含まれました")
+		snapshot := (<-watch).GetSnapshot().GetDrones()
+		if len(snapshot) != 1 || snapshot[0].GetLease().GetHolderName() != "second" || snapshot[0].GetLease().GetLeaseId() != "" {
+			t.Fatalf("初期一覧で公開したリース情報は %v でした", snapshot)
 		}
 		request := requestLease(t, f, t.Context(), id, true)
 		req := get(t, f, id).PendingLeaseRequest
