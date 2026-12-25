@@ -49,11 +49,14 @@ service DroneService {
   rpc UpdateDroneConfig(UpdateDroneConfigRequest) returns (UpdateDroneConfigResponse);
 
   // Takeoff は離陸を開始する. リースの保持者のみが送信できる.
-  // 高度に到達したときではなく, ドローンに指示を送った時点で返る: flight_state を監視すること.
+  // 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
+  // 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
   rpc Takeoff(TakeoffRequest) returns (TakeoffResponse);
 
-  // Land は着陸を開始し, 着陸が確認されるまで再送する. どのクライアントも送信できる.
-  // リースを解放し, RC を停止する.
+  // Land は着陸を受け付けた時点で返る. どのクライアントも送信できる.
+  // 要求の終了後も, 着陸をテレメトリで確かめるまで, 送信ごとに期限を設けて再送する.
+  // リースを解放し, 飛行中は保持者の RC に代わって 0 を送り続ける.
+  // LANDING または STOPPED の間はリースを取得できない.
   rpc Land(LandRequest) returns (LandResponse);
 
   // Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
@@ -115,6 +118,30 @@ message Drone {
   string map_revision_id = 13;
   // estimators はドローンに接続されている姿勢推定器の一覧である.
   repeated Estimator estimators = 14;
+  // last_command_failure は, 最後に失敗した離陸, 着陸, または緊急停止である. 成功した時は消えない.
+  CommandFailure last_command_failure = 15;
+}
+
+// CommandFailure は, 機体への操作に失敗した時の結果である.
+message CommandFailure {
+  // command は失敗した操作の種類である.
+  Command command = 1;
+  // message はドライバのエラーメッセージである.
+  string message = 2;
+  // mono_ns は失敗を確認した単調増加クロックの時刻である.
+  int64 mono_ns = 3;
+}
+
+// Command は, 結果を記録する機体への操作である.
+enum Command {
+  // COMMAND_UNSPECIFIED は使用しない.
+  COMMAND_UNSPECIFIED = 0;
+  // COMMAND_TAKEOFF は離陸である.
+  COMMAND_TAKEOFF = 1;
+  // COMMAND_LAND は着陸である.
+  COMMAND_LAND = 2;
+  // COMMAND_EMERGENCY は緊急停止である.
+  COMMAND_EMERGENCY = 3;
 }
 
 // ConnectionState はドローンとのリンクの状態である.
@@ -135,11 +162,12 @@ enum FlightState {
   FLIGHT_STATE_UNSPECIFIED = 0;
   // FLIGHT_STATE_GROUNDED は, ドローンが地上にあることを意味する. dwr は RC を送信しない.
   FLIGHT_STATE_GROUNDED = 1;
-  // FLIGHT_STATE_TAKING_OFF は, 離陸が送信され, ドローンがまだ高度に到達していないことを意味する.
+  // FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
+  // dwr はこの間も RC を送信する.
   FLIGHT_STATE_TAKING_OFF = 2;
   // FLIGHT_STATE_FLYING は, ドローンが空中にあり, dwr が RC を送信していることを意味する.
   FLIGHT_STATE_FLYING = 3;
-  // FLIGHT_STATE_LANDING は, 着陸が送信され, 着陸がまだ確認されていないことを意味する.
+  // FLIGHT_STATE_LANDING は, 着陸を受け付け, まだ確認していない状態である. 飛行中は dwr が 0 の RC を送信する.
   FLIGHT_STATE_LANDING = 4;
   // FLIGHT_STATE_STOPPED は, 緊急停止が送信されたことを意味する. テレメトリでドローンが地上にあることが示されると GROUNDED になる.
   FLIGHT_STATE_STOPPED = 5;
