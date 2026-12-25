@@ -12,6 +12,7 @@ import (
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	pb "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
+	"github.com/yamaoki-lab/MORI/dwr/telemetry"
 	"github.com/yamaoki-lab/MORI/dwr/virtual"
 )
 
@@ -138,6 +139,49 @@ func TestTakeoffFailureDecisions(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLandedCheckAcrossFlights(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(Options{})
+		defer f.Close()
+		id := createCommandDrone(t, f, func(d *commandDriver) {
+			// 離着陸の直後に同じモータ時間を報告する場合を, 状態の変化だけを入力して再現する.
+			d.takeoff = func(context.Context) error { return nil }
+			d.land = func(context.Context) error { return nil }
+		})
+		e := f.entries[id]
+		observe := func(payload string) {
+			e.Telemetry(telemetry.Raw(telemetry.FormatTello, monotime.Now(), []byte(payload)))
+			synctest.Wait()
+		}
+
+		for i := 1; i <= 2; i++ {
+			lease := acquire(t, f, id, "pilot", lock)
+			if err := f.Takeoff(t.Context(), id, lease.LeaseId); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				observe("tof:33;time:0;")
+				if got := get(t, f, id).FlightState; got != flying {
+					t.Fatalf("1 回目の離陸後の状態は %v でした", got)
+				}
+			}
+			if err := f.Land(id); err != nil {
+				t.Fatal(err)
+			}
+			observe("tof:10;time:0;")
+			if got := get(t, f, id).FlightState; got != landing {
+				t.Fatalf("%d 回目の飛行で最初の状態を受け取った後は %v でした", i, got)
+			}
+			time.Sleep(2 * time.Second)
+			observe("tof:10;time:0;")
+			if got := get(t, f, id).FlightState; got != grounded {
+				t.Fatalf("%d 回目の着陸後の状態は %v でした", i, got)
+			}
+			time.Sleep(time.Second)
+		}
+	})
 }
 
 func TestSafetyCommandFailures(t *testing.T) {

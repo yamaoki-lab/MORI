@@ -10,7 +10,7 @@ import (
 )
 
 func TestConvertTello(t *testing.T) {
-	const g = standardGravity / 1000
+	const g = 9.80665 / 1000
 	for _, tt := range []struct {
 		name    string
 		payload string
@@ -50,6 +50,11 @@ func TestConvertTello(t *testing.T) {
 			want:    &dronev1alpha1.Telemetry{},
 		},
 		{
+			name:    "pitch だけ無い時は姿勢を未設定にする",
+			payload: "roll:2;yaw:3;",
+			want:    &dronev1alpha1.Telemetry{},
+		},
+		{
 			name:    "姿勢が無ければ機体軸の速度は未設定",
 			payload: "vgx:1;vgy:2;vgz:3;",
 			want:    &dronev1alpha1.Telemetry{VelocityLocal: &dronev1alpha1.Vector3{X: 0.2, Y: 0.3, Z: -0.1}},
@@ -73,7 +78,7 @@ func TestConvertTello(t *testing.T) {
 			}
 			got.VelocityBody, tt.want.VelocityBody = nil, nil
 			if !proto.Equal(got, tt.want) {
-				t.Errorf("Convert = %v, want %v", got, tt.want)
+				t.Errorf("変換結果は %v でした. 期待値は %v です", got, tt.want)
 			}
 		})
 	}
@@ -90,7 +95,7 @@ func TestConvertTelloBrokenPayload(t *testing.T) {
 
 // TestConvertTelloAxes は, 機体を手で傾けたり回したりした時に実機が返した値を使う.
 func TestConvertTelloAxes(t *testing.T) {
-	const g = standardGravity
+	const g = 9.80665
 	for _, tt := range []struct {
 		name    string
 		payload string

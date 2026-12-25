@@ -160,7 +160,7 @@ const motorStopTime = 2 * time.Second
 // 高さは使わない: Tello EDU 実機では着地後の 2 〜 3 s の間, -10 〜 50 cm の高さが報告された.
 // 離陸コマンドを送った後の約 1 s も 10 cm を示すため, 地面までの距離だけでも十分ではない.
 //
-// この判定は最後に見たモータの時間を記憶するため, Controller ごとに専用のものが必要になる.
+// この判定は最後に見たモータの時間を記憶するため, 着陸ごとに新しく作る必要がある.
 // 並行に呼び出してよい.
 func NewLandedCheck() func(*dronev1alpha1.Telemetry) bool {
 	var (
