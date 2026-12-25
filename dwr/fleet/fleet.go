@@ -16,6 +16,7 @@ import (
 	"github.com/yamaoki-lab/MORI/dwr/control"
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	pb "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
+	"github.com/yamaoki-lab/MORI/dwr/monotime"
 )
 
 var (
@@ -70,6 +71,12 @@ type aircraft struct {
 	pending                               *leaseRequest
 	normal, override                      rcSlot
 	reconnectAt                           time.Time
+	flightStarted                         monotime.Time
+	flightEpoch                           uint64
+	possibleFlight                        bool
+	takeoffFinished, airborneObserved     bool
+	stoppedCheck                          func(*pb.Telemetry) bool
+	operations                            sync.WaitGroup
 	sink                                  driver.Sink // 接続 goroutine が初期化した後は変更しない.
 }
 
