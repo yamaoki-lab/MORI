@@ -1,8 +1,10 @@
 package fleet
 
 import (
+	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -367,4 +369,110 @@ func TestTelloNoState(t *testing.T) {
 	if state := get(t, f, a.Id); state.Lease != nil || state.FlightState != stopped {
 		t.Fatalf("接続前の緊急停止の状態が %v でした", state)
 	}
+}
+
+type landContextDriver struct {
+	recordingDriver
+	attemptMu    sync.Mutex
+	landAttempts []context.Context
+}
+
+func (d *landContextDriver) Land(ctx context.Context) error {
+	d.attemptMu.Lock()
+	d.landAttempts = append(d.landAttempts, ctx)
+	d.attemptMu.Unlock()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (d *landContextDriver) attempts() []context.Context {
+	d.attemptMu.Lock()
+	defer d.attemptMu.Unlock()
+	return slices.Clone(d.landAttempts)
+}
+
+// createLandContextDrone は, 各着陸試行の ctx を記録する仮想機を登録する.
+func createLandContextDrone(t *testing.T, f *Fleet) (*pb.Drone, *landContextDriver) {
+	t.Helper()
+	var d *landContextDriver
+	f.build = func(cfg *pb.DroneConfig) (driver.Driver, *pb.DroneConfig, error) {
+		v, n, err := buildDriver(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		d = &landContextDriver{recordingDriver: recordingDriver{Driver: v.(*virtual.Driver)}}
+		return d, n, nil
+	}
+	a, err := f.CreateDrone(virtualConfig(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	return a, d
+}
+
+func TestCloseSendsNeutralRC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(Options{})
+		defer f.Close()
+		a, d := createLandContextDrone(t, f)
+		l := launch(t, f, a.Id, lock)
+		rc := driver.RC{Forward: 1}
+		if err := f.SendRC(a.Id, l.LeaseId, rc); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if d.lastRC() != rc {
+			t.Fatal("保持者の RC が届きませんでした")
+		}
+		// Close 時点では飛行中であるため, 新しい着陸を始めずに最後の RC を 0 にする.
+		f.Close()
+		if d.lastRC() != (driver.RC{}) || len(d.attempts()) != 0 {
+			t.Fatalf("Close 後の RC は %v, 着陸は %d 回でした", d.lastRC(), len(d.attempts()))
+		}
+	})
+}
+
+func TestLandUsesFreshAttemptContexts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(Options{})
+		defer f.Close()
+		a, d := createLandContextDrone(t, f)
+		l := acquire(t, f, a.Id, "pilot", lock)
+		request, cancel := context.WithCancel(t.Context())
+		if err := f.Takeoff(request, a.Id, l.LeaseId); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cancel()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if get(t, f, a.Id).FlightState != flying {
+			t.Fatal("要求の取り消し後に離陸が完了しませんでした")
+		}
+		start := time.Now()
+		if err := f.Land(a.Id); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		first := d.attempts()
+		if len(first) != 1 || first[0].Err() != nil {
+			t.Fatal("最初の着陸に有効な ctx が渡りませんでした")
+		}
+		time.Sleep(1024 * time.Millisecond)
+		synctest.Wait()
+		attempts := d.attempts()
+		if len(attempts) != 2 || attempts[1].Err() != nil || !errors.Is(attempts[0].Err(), context.DeadlineExceeded) {
+			t.Fatal("着陸の再送に新しい ctx が渡りませんでした")
+		}
+		for i, attempt := range attempts {
+			if deadline, ok := attempt.Deadline(); !ok || !deadline.Equal(start.Add(time.Duration(i+1)*1024*time.Millisecond)) {
+				t.Fatalf("着陸 %d 回目の期限は %v でした", i+1, deadline)
+			}
+		}
+		f.Close()
+		if !errors.Is(attempts[1].Err(), context.Canceled) {
+			t.Fatal("Close 後も着陸の応答を待っていました")
+		}
+	})
 }

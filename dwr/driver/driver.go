@@ -7,10 +7,14 @@ package driver
 
 import (
 	"context"
+	"errors"
 
 	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 )
+
+// ErrNotSent は, 命令を機体に送っていないことが確実な時のエラー. 元のエラーも包んで返す.
+var ErrNotSent = errors.New("driver: 命令を送っていません")
 
 // Driver は, 1 機体分の通信の実体. 1 つの Driver は 1 機体だけを扱う.
 // 命令は並行して呼ばれてもよい. 応答を待つ命令は, 送信直前に ctx が終了していれば送らず, 応答待ちの間に ctx が終了したら待つのをやめる.
@@ -26,6 +30,7 @@ type Driver interface {
 	Stop() error
 
 	// Takeoff は, 離陸を命じる. 機体が動作を終えるまで応答を待つことがある.
+	// 未接続や送信前の取り消しなどで命令が送られなかった時は ErrNotSent を返す.
 	Takeoff(ctx context.Context) error
 	// Land は, 着陸を命じる. 機体が動作を終えるまで応答を待つことがあるが, 他の命令の後ろには並ばない.
 	Land(ctx context.Context) error

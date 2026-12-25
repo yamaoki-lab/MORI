@@ -15,6 +15,7 @@ import (
 const (
 	rcTTL             = 512 * time.Millisecond
 	rcInterval        = 1024 * time.Millisecond
+	stopRCGrace       = 256 * time.Millisecond
 	landInterval      = 1024 * time.Millisecond
 	emergencyInterval = 256 * time.Millisecond
 	emergencyCount    = 4
@@ -120,6 +121,10 @@ func (c *Controller) BeginTakeoff(ctx context.Context) (<-chan error, error) {
 		err := c.driver.Takeoff(ctx)
 		c.mu.Lock()
 		c.takeoffCancel = nil
+		if errors.Is(err, driver.ErrNotSent) {
+			c.active = false
+			c.notifyRC()
+		}
 		c.mu.Unlock()
 		result <- err
 	}()
@@ -214,10 +219,12 @@ func (c *Controller) repeatEmergency() {
 }
 
 // Stop は, 新しい命令を断り, 緊急停止の再送が終わってからドライバを止め, 全ての送信処理の終了を待つ.
+// 飛行中は最後に 0 の RC 送信を試みる. 送信が滞れば, 猶予の後にドライバを止めて送信を打ち切る.
 func (c *Controller) Stop() error {
 	c.stopOnce.Do(func() {
 		c.mu.Lock()
 		c.stopped = true
+		active := c.active
 		c.active = false
 		c.lastLanding = nil
 		close(c.done)
@@ -229,7 +236,11 @@ func (c *Controller) Stop() error {
 		}
 		c.mu.Unlock()
 		c.emergencyWG.Wait()
-		c.stopErr = c.driver.Stop()
+		if active {
+			c.stopErr = c.stopWithNeutralRC()
+		} else {
+			c.stopErr = c.driver.Stop()
+		}
 		c.wg.Wait()
 	})
 	return c.stopErr

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
@@ -70,4 +71,26 @@ func (c *Controller) sendDueRC() {
 	c.mu.Unlock()
 	// UDP の送信などが失敗しても, 次の再送まで続ける.
 	c.driver.SendRC(rc)
+}
+
+// stopWithNeutralRC は, 送信中の RC が戻ってから 0 を送る. Stop で新しい RC は既に禁止されている.
+func (c *Controller) stopWithNeutralRC() error {
+	ctx, cancel := context.WithTimeout(context.Background(), stopRCGrace)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.rcMu.Lock()
+		defer c.rcMu.Unlock()
+		if ctx.Err() == nil {
+			c.driver.SendRC(driver.RC{})
+		}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	err := c.driver.Stop()
+	<-done
+	return err
 }
