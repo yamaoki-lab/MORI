@@ -16,26 +16,41 @@ var errLanded = errors.New("control: 着陸を確認しました")
 type landing struct {
 	cancel  context.CancelCauseFunc
 	started monotime.Time
+	check   func(*dronev1alpha1.Telemetry) bool
 }
 
-// Land は, すぐに着陸を送る. 応答かテレメトリで着陸を確認するまで, または ctx の終了, 緊急停止, Stop まで送り直す.
+// Land は, すぐに着陸を送る. テレメトリで着陸を確認するまで, または ctx の終了, 緊急停止, Stop まで送り直す.
 // その間は新たな RC を受け流し, 飛行中であれば 0 の RC を送る.
 func (c *Controller) Land(ctx context.Context) error {
+	result, err := c.BeginLand(ctx)
+	if err != nil {
+		return err
+	}
+	return <-result
+}
+
+// BeginLand は, 着陸を開始して操作を止め, 再送は別の goroutine で行う.
+func (c *Controller) BeginLand(ctx context.Context) (<-chan error, error) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
-		return ErrStopped
+		return nil, ErrStopped
 	}
 	if c.landing != nil || c.emergencies != 0 {
 		c.mu.Unlock()
-		return ErrBusy
+		return nil, ErrBusy
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	l := &landing{cancel: cancel, started: monotime.Now()}
+	check := c.isLanded
+	if check == nil {
+		check = NewLandedCheck()
+	}
+	l := &landing{cancel: cancel, started: monotime.Now(), check: check}
+	c.lastLandAck = 0
 	c.landing = l
 	c.lastLanding = l
 	if c.takeoffCancel != nil {
@@ -49,20 +64,23 @@ func (c *Controller) Land(ctx context.Context) error {
 	}
 	c.wg.Add(1)
 	c.mu.Unlock()
-	defer c.wg.Done()
-	defer cancel(nil)
-
-	err := c.retryLand(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.landing = nil
-	if err == nil || errors.Is(err, errLanded) {
-		c.lastLanding = nil
-		c.active = false
-		c.notifyRC()
-		return nil
-	}
-	return err
+	result := make(chan error, 1)
+	go func() {
+		defer c.wg.Done()
+		defer cancel(nil)
+		err := c.retryLand(ctx)
+		c.mu.Lock()
+		c.landing = nil
+		if errors.Is(err, errLanded) {
+			c.lastLanding = nil
+			c.active = false
+			c.notifyRC()
+			err = nil
+		}
+		c.mu.Unlock()
+		result <- err
+	}()
+	return result, nil
 }
 
 func (c *Controller) retryLand(ctx context.Context) error {
@@ -72,7 +90,9 @@ func (c *Controller) retryLand(ctx context.Context) error {
 		err := c.driver.Land(attempt)
 		cancel()
 		if err == nil {
-			return nil
+			c.mu.Lock()
+			c.lastLandAck = monotime.Now()
+			c.mu.Unlock()
 		}
 		// すぐにエラーが返っても, 次の送信は前の送信から所定の間隔を空ける.
 		timer := time.NewTimer(time.Until(next))
@@ -91,7 +111,7 @@ func (c *Controller) ObserveTelemetry(t *dronev1alpha1.Telemetry) {
 	c.mu.Lock()
 	l := c.lastLanding
 	c.mu.Unlock()
-	if t == nil || l == nil || monotime.Time(t.ReceiveMonoNs) < l.started || !c.isLanded(t) {
+	if t == nil || l == nil || monotime.Time(t.ReceiveMonoNs) < l.started || !l.check(t) {
 		return
 	}
 
@@ -103,6 +123,13 @@ func (c *Controller) ObserveTelemetry(t *dronev1alpha1.Telemetry) {
 		c.notifyRC()
 		l.cancel(errLanded)
 	}
+}
+
+// LastLandAck は, 最後に着陸の成功応答を受け取った単調時計の値. 着陸の判定には使わない.
+func (c *Controller) LastLandAck() monotime.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastLandAck
 }
 
 // motorStopTime は, モータが停止したとみなすためにモータの時間が変わらないままでいる必要がある期間.
