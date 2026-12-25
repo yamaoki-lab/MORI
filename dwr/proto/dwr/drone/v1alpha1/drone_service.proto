@@ -11,10 +11,11 @@ option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dron
 
 // DroneService は稼働中のドローンを見つけ, 追加と削除を行い, 単発コマンドを送信する: 離陸, 着陸, 緊急停止, およびリース.
 // ストリームはここには含まれない: フレーム, テレメトリ, および WHEP はプレーンな HTTP であり, RC 入力と姿勢推定の結果は WebSocket を通じてやり取りする.
-// それらのパスは Drone.endpoints にある.
+// テレメトリと WebSocket のパスは Drone.endpoints に, フレームと WHEP のパスは Drone.cameras にある.
 //
 // 実機でも仮想でも, すべてのドローンが同じ調停を通る.
 // 着陸と緊急停止は安全レーンである: リースの有無にかかわらず, どのクライアントも送信できる.
+// lease_id を受け付ける操作は, その ID が空か現在の保持者のものと異なる場合, PERMISSION_DENIED を返す.
 service DroneService {
   // ListDrones はすべての稼働中のドローンを返す.
   rpc ListDrones(ListDronesRequest) returns (ListDronesResponse) {
@@ -26,7 +27,7 @@ service DroneService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 
-  // WatchDrones は最初にすべての稼働中のドローンを送信し, その後は変更のたびに送信する: ドローンの追加, 変更, または削除.
+  // WatchDrones は最初に snapshot を 1 件送信し, その後はドローンの追加, 変更, または削除を送信する.
   // 変更とは Drone の任意のフィールドであり, 接続, 飛行フェーズ, リース, および保留中のリース要求を含む.
   rpc WatchDrones(WatchDronesRequest) returns (stream WatchDronesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -46,10 +47,12 @@ service DroneService {
   rpc DeleteDrone(DeleteDroneRequest) returns (DeleteDroneResponse);
 
   // UpdateDroneConfig はドローンの設定を置き換える.
-  // 新しい接続が必要なフィールド (Tello のアドレスなど) は, ドローンが飛行中の間は FAILED_PRECONDITION を返す.
+  // 正規化後の設定が変わらなければそのまま返す. 設定が異なり GROUNDED 以外の場合は FAILED_PRECONDITION を返す.
+  // 設定変更で再接続すると id は保ち, generation_id を更新する. 配信側は新しい世代で frame_seq を数え直す.
   rpc UpdateDroneConfig(UpdateDroneConfigRequest) returns (UpdateDroneConfigResponse);
 
   // Takeoff は離陸を開始する. リースの保持者のみが送信できる.
+  // GROUNDED 以外では FAILED_PRECONDITION を返す.
   // 離陸を受け付けた時点で返り, 機体の応答は要求とは別の期限で待つ. flight_state と last_command_failure を監視すること.
   // 離陸の失敗時に離床が確認できなければ着陸を開始する. 機体に離陸を送っていないことが確実なら地上に戻る.
   rpc Takeoff(TakeoffRequest) returns (TakeoffResponse);
@@ -67,13 +70,17 @@ service DroneService {
   // AcquireLease はドローンを飛行させる権利を取得する.
   // 保持者がいない場合, または保持者のポリシーが ALLOW の場合は, ただちに成功する.
   // ASK の場合は, 保持者が応答するか要求がタイムアウトするまで待機し, 保持者が拒否すると PERMISSION_DENIED を返す.
-  // LOCK の場合は FAILED_PRECONDITION を返す.
+  // LOCK, LANDING, STOPPED, または別の要求がすでに保留中の場合は FAILED_PRECONDITION を返す.
+  // take_on_timeout が false のまま要求が時間切れになると DEADLINE_EXCEEDED を返す.
+  // Land や Emergency によって保持者のリースが解除された場合, 保留中の要求は PERMISSION_DENIED で終了する.
+  // policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
   rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
 
   // ReleaseLease はリースを放棄する. 他の誰かが取得するまでドローンはホバリングする.
   rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
 
   // SetLeasePolicy は呼び出し元が保持しているリースのポリシーを変更する.
+  // policy が UNSPECIFIED または無効な値の場合は INVALID_ARGUMENT を返す.
   rpc SetLeasePolicy(SetLeasePolicyRequest) returns (SetLeasePolicyResponse);
 
   // AnswerLeaseRequest は呼び出し元が保持しているリースに対する保留中の要求に応答する.
@@ -93,7 +100,7 @@ service DroneService {
 message Drone {
   // id はこの dwr の実行中にドローンを識別する. dwr が CreateDrone で付与する.
   string id = 1;
-  // generation_id はドローンが再作成されたときや dwr が再起動したときに変更されるため, クライアントは frame_seq とクロックがいつ最初からやり直されたかを判別できる.
+  // generation_id はドローンの再作成, 設定変更による再接続, または dwr の再起動で変わる. クライアントは世代ごとに frame_seq を区別する.
   string generation_id = 2;
   // display_name は人向けの名前である. 空でもよい.
   string display_name = 3;
@@ -153,7 +160,7 @@ enum ConnectionState {
   CONNECTION_STATE_CONNECTING = 1;
   // CONNECTION_STATE_CONNECTED は, ドローンが応答し, その状態が届いていることを意味する.
   CONNECTION_STATE_CONNECTED = 2;
-  // CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は接続を試み続ける.
+  // CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は, 飛行中であれば制御が終わってから接続を試み続ける.
   CONNECTION_STATE_LOST = 3;
 }
 
@@ -162,7 +169,7 @@ enum FlightState {
   // FLIGHT_STATE_UNSPECIFIED は使用しない.
   FLIGHT_STATE_UNSPECIFIED = 0;
   // FLIGHT_STATE_GROUNDED は, dwr がドローンを地上にあるものとして扱う状態である. dwr は RC を送信しない.
-  // テレメトリで着陸を確認した時, またはドライバが機体との制御の終了を知らせた時にこの状態に戻る.
+  // テレメトリで着陸を確認した時, ドライバが機体の制御終了を知らせた時, または離陸が未送信と分かった時にこの状態に戻る.
   FLIGHT_STATE_GROUNDED = 1;
   // FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
   // dwr はこの間も RC を送信する.
@@ -175,7 +182,7 @@ enum FlightState {
   FLIGHT_STATE_STOPPED = 5;
 }
 
-// Camera はドローンのカメラ 1 台を表す.
+// Camera はドローンのカメラ 1 台を表す. パスは "/" で始まり, dwr がマウントされているプレフィックスを含む.
 message Camera {
   // id はドローン内でカメラを識別する (例えば "front").
   string id = 1;
@@ -205,7 +212,7 @@ message LocalFrame {
 
 // Lease はドローン 1 台を飛行させる権利である. 一度に 1 つのクライアントが保持する.
 message Lease {
-  // lease_id は保持者とサーバのみが知っている. GetDrone と WatchDrones は空にする.
+  // lease_id は保持者とサーバのみが知っている. AcquireLease の応答にだけ含まれ, 他の応答では空である.
   string lease_id = 1;
   // holder_name は人向けの名前である (例えば "autopilot" や "manual").
   string holder_name = 2;
@@ -350,7 +357,16 @@ message WatchDronesResponse {
     Drone drone = 1;
     // removed_id は削除されたドローンの id である.
     string removed_id = 2;
+    // snapshot は, 購読を始めた時点の全てのドローンである. 最初のメッセージとして必ず 1 回送る (0 台でも送る).
+    // 受け手は, 手元の一覧をこれで丸ごと置き換える.
+    DroneSnapshot snapshot = 3;
   }
+}
+
+// DroneSnapshot は, ある時点で稼働中の全てのドローンである.
+message DroneSnapshot {
+  // drones は, 作成された順に並べた全てのドローンである.
+  repeated Drone drones = 1;
 }
 
 // ListDriverTypesRequest は ListDriverTypes のリクエストである.

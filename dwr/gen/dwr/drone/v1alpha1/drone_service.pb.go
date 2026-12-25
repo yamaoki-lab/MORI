@@ -91,7 +91,7 @@ const (
 	ConnectionState_CONNECTION_STATE_CONNECTING ConnectionState = 1
 	// CONNECTION_STATE_CONNECTED は, ドローンが応答し, その状態が届いていることを意味する.
 	ConnectionState_CONNECTION_STATE_CONNECTED ConnectionState = 2
-	// CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は接続を試み続ける.
+	// CONNECTION_STATE_LOST は, 状態が届かなくなったことを意味する. dwr は, 飛行中であれば制御が終わってから接続を試み続ける.
 	ConnectionState_CONNECTION_STATE_LOST ConnectionState = 3
 )
 
@@ -145,7 +145,7 @@ const (
 	// FLIGHT_STATE_UNSPECIFIED は使用しない.
 	FlightState_FLIGHT_STATE_UNSPECIFIED FlightState = 0
 	// FLIGHT_STATE_GROUNDED は, dwr がドローンを地上にあるものとして扱う状態である. dwr は RC を送信しない.
-	// テレメトリで着陸を確認した時, またはドライバが機体との制御の終了を知らせた時にこの状態に戻る.
+	// テレメトリで着陸を確認した時, ドライバが機体の制御終了を知らせた時, または離陸が未送信と分かった時にこの状態に戻る.
 	FlightState_FLIGHT_STATE_GROUNDED FlightState = 1
 	// FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
 	// dwr はこの間も RC を送信する.
@@ -336,7 +336,7 @@ type Drone struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// id はこの dwr の実行中にドローンを識別する. dwr が CreateDrone で付与する.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// generation_id はドローンが再作成されたときや dwr が再起動したときに変更されるため, クライアントは frame_seq とクロックがいつ最初からやり直されたかを判別できる.
+	// generation_id はドローンの再作成, 設定変更による再接続, または dwr の再起動で変わる. クライアントは世代ごとに frame_seq を区別する.
 	GenerationId string `protobuf:"bytes,2,opt,name=generation_id,json=generationId,proto3" json:"generation_id,omitempty"`
 	// display_name は人向けの名前である. 空でもよい.
 	DisplayName string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
@@ -567,7 +567,7 @@ func (x *CommandFailure) GetMonoNs() int64 {
 	return 0
 }
 
-// Camera はドローンのカメラ 1 台を表す.
+// Camera はドローンのカメラ 1 台を表す. パスは "/" で始まり, dwr がマウントされているプレフィックスを含む.
 type Camera struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// id はドローン内でカメラを識別する (例えば "front").
@@ -753,7 +753,7 @@ func (x *LocalFrame) GetHorizontalDrift() bool {
 // Lease はドローン 1 台を飛行させる権利である. 一度に 1 つのクライアントが保持する.
 type Lease struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// lease_id は保持者とサーバのみが知っている. GetDrone と WatchDrones は空にする.
+	// lease_id は保持者とサーバのみが知っている. AcquireLease の応答にだけ含まれ, 他の応答では空である.
 	LeaseId string `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
 	// holder_name は人向けの名前である (例えば "autopilot" や "manual").
 	HolderName string `protobuf:"bytes,2,opt,name=holder_name,json=holderName,proto3" json:"holder_name,omitempty"`
@@ -1524,6 +1524,7 @@ type WatchDronesResponse struct {
 	//
 	//	*WatchDronesResponse_Drone
 	//	*WatchDronesResponse_RemovedId
+	//	*WatchDronesResponse_Snapshot
 	Event         isWatchDronesResponse_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1584,6 +1585,15 @@ func (x *WatchDronesResponse) GetRemovedId() string {
 	return ""
 }
 
+func (x *WatchDronesResponse) GetSnapshot() *DroneSnapshot {
+	if x != nil {
+		if x, ok := x.Event.(*WatchDronesResponse_Snapshot); ok {
+			return x.Snapshot
+		}
+	}
+	return nil
+}
+
 type isWatchDronesResponse_Event interface {
 	isWatchDronesResponse_Event()
 }
@@ -1598,9 +1608,63 @@ type WatchDronesResponse_RemovedId struct {
 	RemovedId string `protobuf:"bytes,2,opt,name=removed_id,json=removedId,proto3,oneof"`
 }
 
+type WatchDronesResponse_Snapshot struct {
+	// snapshot は, 購読を始めた時点の全てのドローンである. 最初のメッセージとして必ず 1 回送る (0 台でも送る).
+	// 受け手は, 手元の一覧をこれで丸ごと置き換える.
+	Snapshot *DroneSnapshot `protobuf:"bytes,3,opt,name=snapshot,proto3,oneof"`
+}
+
 func (*WatchDronesResponse_Drone) isWatchDronesResponse_Event() {}
 
 func (*WatchDronesResponse_RemovedId) isWatchDronesResponse_Event() {}
+
+func (*WatchDronesResponse_Snapshot) isWatchDronesResponse_Event() {}
+
+// DroneSnapshot は, ある時点で稼働中の全てのドローンである.
+type DroneSnapshot struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// drones は, 作成された順に並べた全てのドローンである.
+	Drones        []*Drone `protobuf:"bytes,1,rep,name=drones,proto3" json:"drones,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DroneSnapshot) Reset() {
+	*x = DroneSnapshot{}
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DroneSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DroneSnapshot) ProtoMessage() {}
+
+func (x *DroneSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DroneSnapshot.ProtoReflect.Descriptor instead.
+func (*DroneSnapshot) Descriptor() ([]byte, []int) {
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DroneSnapshot) GetDrones() []*Drone {
+	if x != nil {
+		return x.Drones
+	}
+	return nil
+}
 
 // ListDriverTypesRequest は ListDriverTypes のリクエストである.
 type ListDriverTypesRequest struct {
@@ -1611,7 +1675,7 @@ type ListDriverTypesRequest struct {
 
 func (x *ListDriverTypesRequest) Reset() {
 	*x = ListDriverTypesRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[19]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1623,7 +1687,7 @@ func (x *ListDriverTypesRequest) String() string {
 func (*ListDriverTypesRequest) ProtoMessage() {}
 
 func (x *ListDriverTypesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[19]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1636,7 +1700,7 @@ func (x *ListDriverTypesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDriverTypesRequest.ProtoReflect.Descriptor instead.
 func (*ListDriverTypesRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{19}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{20}
 }
 
 // ListDriverTypesResponse は ListDriverTypes のレスポンスである.
@@ -1650,7 +1714,7 @@ type ListDriverTypesResponse struct {
 
 func (x *ListDriverTypesResponse) Reset() {
 	*x = ListDriverTypesResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[20]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1662,7 +1726,7 @@ func (x *ListDriverTypesResponse) String() string {
 func (*ListDriverTypesResponse) ProtoMessage() {}
 
 func (x *ListDriverTypesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[20]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1675,7 +1739,7 @@ func (x *ListDriverTypesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDriverTypesResponse.ProtoReflect.Descriptor instead.
 func (*ListDriverTypesResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{20}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListDriverTypesResponse) GetDriverTypes() []*DriverType {
@@ -1698,7 +1762,7 @@ type CreateDroneRequest struct {
 
 func (x *CreateDroneRequest) Reset() {
 	*x = CreateDroneRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[21]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1710,7 +1774,7 @@ func (x *CreateDroneRequest) String() string {
 func (*CreateDroneRequest) ProtoMessage() {}
 
 func (x *CreateDroneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[21]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1723,7 +1787,7 @@ func (x *CreateDroneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDroneRequest.ProtoReflect.Descriptor instead.
 func (*CreateDroneRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{21}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CreateDroneRequest) GetConfig() *DroneConfig {
@@ -1751,7 +1815,7 @@ type CreateDroneResponse struct {
 
 func (x *CreateDroneResponse) Reset() {
 	*x = CreateDroneResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[22]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1763,7 +1827,7 @@ func (x *CreateDroneResponse) String() string {
 func (*CreateDroneResponse) ProtoMessage() {}
 
 func (x *CreateDroneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[22]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1776,7 +1840,7 @@ func (x *CreateDroneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDroneResponse.ProtoReflect.Descriptor instead.
 func (*CreateDroneResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{22}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CreateDroneResponse) GetDrone() *Drone {
@@ -1797,7 +1861,7 @@ type DeleteDroneRequest struct {
 
 func (x *DeleteDroneRequest) Reset() {
 	*x = DeleteDroneRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[23]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1809,7 +1873,7 @@ func (x *DeleteDroneRequest) String() string {
 func (*DeleteDroneRequest) ProtoMessage() {}
 
 func (x *DeleteDroneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[23]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1822,7 +1886,7 @@ func (x *DeleteDroneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDroneRequest.ProtoReflect.Descriptor instead.
 func (*DeleteDroneRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{23}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DeleteDroneRequest) GetId() string {
@@ -1841,7 +1905,7 @@ type DeleteDroneResponse struct {
 
 func (x *DeleteDroneResponse) Reset() {
 	*x = DeleteDroneResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[24]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1853,7 +1917,7 @@ func (x *DeleteDroneResponse) String() string {
 func (*DeleteDroneResponse) ProtoMessage() {}
 
 func (x *DeleteDroneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[24]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1866,7 +1930,7 @@ func (x *DeleteDroneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDroneResponse.ProtoReflect.Descriptor instead.
 func (*DeleteDroneResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{24}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{25}
 }
 
 // UpdateDroneConfigRequest は UpdateDroneConfig のリクエストである.
@@ -1882,7 +1946,7 @@ type UpdateDroneConfigRequest struct {
 
 func (x *UpdateDroneConfigRequest) Reset() {
 	*x = UpdateDroneConfigRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[25]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1894,7 +1958,7 @@ func (x *UpdateDroneConfigRequest) String() string {
 func (*UpdateDroneConfigRequest) ProtoMessage() {}
 
 func (x *UpdateDroneConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[25]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1907,7 +1971,7 @@ func (x *UpdateDroneConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDroneConfigRequest.ProtoReflect.Descriptor instead.
 func (*UpdateDroneConfigRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{25}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *UpdateDroneConfigRequest) GetId() string {
@@ -1935,7 +1999,7 @@ type UpdateDroneConfigResponse struct {
 
 func (x *UpdateDroneConfigResponse) Reset() {
 	*x = UpdateDroneConfigResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[26]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1947,7 +2011,7 @@ func (x *UpdateDroneConfigResponse) String() string {
 func (*UpdateDroneConfigResponse) ProtoMessage() {}
 
 func (x *UpdateDroneConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[26]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1960,7 +2024,7 @@ func (x *UpdateDroneConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDroneConfigResponse.ProtoReflect.Descriptor instead.
 func (*UpdateDroneConfigResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{26}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *UpdateDroneConfigResponse) GetDrone() *Drone {
@@ -1983,7 +2047,7 @@ type TakeoffRequest struct {
 
 func (x *TakeoffRequest) Reset() {
 	*x = TakeoffRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[27]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1995,7 +2059,7 @@ func (x *TakeoffRequest) String() string {
 func (*TakeoffRequest) ProtoMessage() {}
 
 func (x *TakeoffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[27]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2008,7 +2072,7 @@ func (x *TakeoffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeoffRequest.ProtoReflect.Descriptor instead.
 func (*TakeoffRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{27}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *TakeoffRequest) GetId() string {
@@ -2034,7 +2098,7 @@ type TakeoffResponse struct {
 
 func (x *TakeoffResponse) Reset() {
 	*x = TakeoffResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[28]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2046,7 +2110,7 @@ func (x *TakeoffResponse) String() string {
 func (*TakeoffResponse) ProtoMessage() {}
 
 func (x *TakeoffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[28]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2059,7 +2123,7 @@ func (x *TakeoffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeoffResponse.ProtoReflect.Descriptor instead.
 func (*TakeoffResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{28}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{29}
 }
 
 // LandRequest は Land のリクエストである.
@@ -2073,7 +2137,7 @@ type LandRequest struct {
 
 func (x *LandRequest) Reset() {
 	*x = LandRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[29]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2085,7 +2149,7 @@ func (x *LandRequest) String() string {
 func (*LandRequest) ProtoMessage() {}
 
 func (x *LandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[29]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2098,7 +2162,7 @@ func (x *LandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LandRequest.ProtoReflect.Descriptor instead.
 func (*LandRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{29}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *LandRequest) GetId() string {
@@ -2117,7 +2181,7 @@ type LandResponse struct {
 
 func (x *LandResponse) Reset() {
 	*x = LandResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[30]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2129,7 +2193,7 @@ func (x *LandResponse) String() string {
 func (*LandResponse) ProtoMessage() {}
 
 func (x *LandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[30]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2142,7 +2206,7 @@ func (x *LandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LandResponse.ProtoReflect.Descriptor instead.
 func (*LandResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{30}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{31}
 }
 
 // EmergencyRequest は Emergency のリクエストである.
@@ -2156,7 +2220,7 @@ type EmergencyRequest struct {
 
 func (x *EmergencyRequest) Reset() {
 	*x = EmergencyRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[31]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2168,7 +2232,7 @@ func (x *EmergencyRequest) String() string {
 func (*EmergencyRequest) ProtoMessage() {}
 
 func (x *EmergencyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[31]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2181,7 +2245,7 @@ func (x *EmergencyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EmergencyRequest.ProtoReflect.Descriptor instead.
 func (*EmergencyRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{31}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *EmergencyRequest) GetId() string {
@@ -2200,7 +2264,7 @@ type EmergencyResponse struct {
 
 func (x *EmergencyResponse) Reset() {
 	*x = EmergencyResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[32]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2212,7 +2276,7 @@ func (x *EmergencyResponse) String() string {
 func (*EmergencyResponse) ProtoMessage() {}
 
 func (x *EmergencyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[32]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2225,7 +2289,7 @@ func (x *EmergencyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EmergencyResponse.ProtoReflect.Descriptor instead.
 func (*EmergencyResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{32}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{33}
 }
 
 // AcquireLeaseRequest は AcquireLease のリクエストである.
@@ -2245,7 +2309,7 @@ type AcquireLeaseRequest struct {
 
 func (x *AcquireLeaseRequest) Reset() {
 	*x = AcquireLeaseRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[33]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2257,7 +2321,7 @@ func (x *AcquireLeaseRequest) String() string {
 func (*AcquireLeaseRequest) ProtoMessage() {}
 
 func (x *AcquireLeaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[33]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2270,7 +2334,7 @@ func (x *AcquireLeaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcquireLeaseRequest.ProtoReflect.Descriptor instead.
 func (*AcquireLeaseRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{33}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *AcquireLeaseRequest) GetId() string {
@@ -2312,7 +2376,7 @@ type AcquireLeaseResponse struct {
 
 func (x *AcquireLeaseResponse) Reset() {
 	*x = AcquireLeaseResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[34]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2324,7 +2388,7 @@ func (x *AcquireLeaseResponse) String() string {
 func (*AcquireLeaseResponse) ProtoMessage() {}
 
 func (x *AcquireLeaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[34]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2337,7 +2401,7 @@ func (x *AcquireLeaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcquireLeaseResponse.ProtoReflect.Descriptor instead.
 func (*AcquireLeaseResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{34}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *AcquireLeaseResponse) GetLease() *Lease {
@@ -2360,7 +2424,7 @@ type ReleaseLeaseRequest struct {
 
 func (x *ReleaseLeaseRequest) Reset() {
 	*x = ReleaseLeaseRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[35]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2372,7 +2436,7 @@ func (x *ReleaseLeaseRequest) String() string {
 func (*ReleaseLeaseRequest) ProtoMessage() {}
 
 func (x *ReleaseLeaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[35]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2385,7 +2449,7 @@ func (x *ReleaseLeaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseLeaseRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseLeaseRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{35}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ReleaseLeaseRequest) GetId() string {
@@ -2411,7 +2475,7 @@ type ReleaseLeaseResponse struct {
 
 func (x *ReleaseLeaseResponse) Reset() {
 	*x = ReleaseLeaseResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[36]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2423,7 +2487,7 @@ func (x *ReleaseLeaseResponse) String() string {
 func (*ReleaseLeaseResponse) ProtoMessage() {}
 
 func (x *ReleaseLeaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[36]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2436,7 +2500,7 @@ func (x *ReleaseLeaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseLeaseResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseLeaseResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{36}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{37}
 }
 
 // SetLeasePolicyRequest は SetLeasePolicy のリクエストである.
@@ -2454,7 +2518,7 @@ type SetLeasePolicyRequest struct {
 
 func (x *SetLeasePolicyRequest) Reset() {
 	*x = SetLeasePolicyRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[37]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2466,7 +2530,7 @@ func (x *SetLeasePolicyRequest) String() string {
 func (*SetLeasePolicyRequest) ProtoMessage() {}
 
 func (x *SetLeasePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[37]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2479,7 +2543,7 @@ func (x *SetLeasePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetLeasePolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetLeasePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{37}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SetLeasePolicyRequest) GetId() string {
@@ -2512,7 +2576,7 @@ type SetLeasePolicyResponse struct {
 
 func (x *SetLeasePolicyResponse) Reset() {
 	*x = SetLeasePolicyResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[38]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2524,7 +2588,7 @@ func (x *SetLeasePolicyResponse) String() string {
 func (*SetLeasePolicyResponse) ProtoMessage() {}
 
 func (x *SetLeasePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[38]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2537,7 +2601,7 @@ func (x *SetLeasePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetLeasePolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetLeasePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{38}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{39}
 }
 
 // AnswerLeaseRequestRequest は AnswerLeaseRequest のリクエストである.
@@ -2557,7 +2621,7 @@ type AnswerLeaseRequestRequest struct {
 
 func (x *AnswerLeaseRequestRequest) Reset() {
 	*x = AnswerLeaseRequestRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[39]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2569,7 +2633,7 @@ func (x *AnswerLeaseRequestRequest) String() string {
 func (*AnswerLeaseRequestRequest) ProtoMessage() {}
 
 func (x *AnswerLeaseRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[39]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2582,7 +2646,7 @@ func (x *AnswerLeaseRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnswerLeaseRequestRequest.ProtoReflect.Descriptor instead.
 func (*AnswerLeaseRequestRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{39}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *AnswerLeaseRequestRequest) GetId() string {
@@ -2622,7 +2686,7 @@ type AnswerLeaseRequestResponse struct {
 
 func (x *AnswerLeaseRequestResponse) Reset() {
 	*x = AnswerLeaseRequestResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[40]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2634,7 +2698,7 @@ func (x *AnswerLeaseRequestResponse) String() string {
 func (*AnswerLeaseRequestResponse) ProtoMessage() {}
 
 func (x *AnswerLeaseRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[40]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2647,7 +2711,7 @@ func (x *AnswerLeaseRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnswerLeaseRequestResponse.ProtoReflect.Descriptor instead.
 func (*AnswerLeaseRequestResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{40}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{41}
 }
 
 // PreloadMapRequest は PreloadMap のリクエストである.
@@ -2663,7 +2727,7 @@ type PreloadMapRequest struct {
 
 func (x *PreloadMapRequest) Reset() {
 	*x = PreloadMapRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[41]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2675,7 +2739,7 @@ func (x *PreloadMapRequest) String() string {
 func (*PreloadMapRequest) ProtoMessage() {}
 
 func (x *PreloadMapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[41]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2688,7 +2752,7 @@ func (x *PreloadMapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreloadMapRequest.ProtoReflect.Descriptor instead.
 func (*PreloadMapRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{41}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PreloadMapRequest) GetId() string {
@@ -2714,7 +2778,7 @@ type PreloadMapResponse struct {
 
 func (x *PreloadMapResponse) Reset() {
 	*x = PreloadMapResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[42]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2726,7 +2790,7 @@ func (x *PreloadMapResponse) String() string {
 func (*PreloadMapResponse) ProtoMessage() {}
 
 func (x *PreloadMapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[42]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2739,7 +2803,7 @@ func (x *PreloadMapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreloadMapResponse.ProtoReflect.Descriptor instead.
 func (*PreloadMapResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{42}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{43}
 }
 
 // GetClockRequest は GetClock のリクエストである.
@@ -2751,7 +2815,7 @@ type GetClockRequest struct {
 
 func (x *GetClockRequest) Reset() {
 	*x = GetClockRequest{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[43]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2763,7 +2827,7 @@ func (x *GetClockRequest) String() string {
 func (*GetClockRequest) ProtoMessage() {}
 
 func (x *GetClockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[43]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2776,7 +2840,7 @@ func (x *GetClockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClockRequest.ProtoReflect.Descriptor instead.
 func (*GetClockRequest) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{43}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{44}
 }
 
 // GetClockResponse は GetClock のレスポンスである.
@@ -2792,7 +2856,7 @@ type GetClockResponse struct {
 
 func (x *GetClockResponse) Reset() {
 	*x = GetClockResponse{}
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[44]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2804,7 +2868,7 @@ func (x *GetClockResponse) String() string {
 func (*GetClockResponse) ProtoMessage() {}
 
 func (x *GetClockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[44]
+	mi := &file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2817,7 +2881,7 @@ func (x *GetClockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClockResponse.ProtoReflect.Descriptor instead.
 func (*GetClockResponse) Descriptor() ([]byte, []int) {
-	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{44}
+	return file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetClockResponse) GetMonoNs() int64 {
@@ -2924,12 +2988,15 @@ const file_dwr_drone_v1alpha1_drone_service_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"C\n" +
 	"\x10GetDroneResponse\x12/\n" +
 	"\x05drone\x18\x01 \x01(\v2\x19.dwr.drone.v1alpha1.DroneR\x05drone\"\x14\n" +
-	"\x12WatchDronesRequest\"r\n" +
+	"\x12WatchDronesRequest\"\xb3\x01\n" +
 	"\x13WatchDronesResponse\x121\n" +
 	"\x05drone\x18\x01 \x01(\v2\x19.dwr.drone.v1alpha1.DroneH\x00R\x05drone\x12\x1f\n" +
 	"\n" +
-	"removed_id\x18\x02 \x01(\tH\x00R\tremovedIdB\a\n" +
-	"\x05event\"\x18\n" +
+	"removed_id\x18\x02 \x01(\tH\x00R\tremovedId\x12?\n" +
+	"\bsnapshot\x18\x03 \x01(\v2!.dwr.drone.v1alpha1.DroneSnapshotH\x00R\bsnapshotB\a\n" +
+	"\x05event\"B\n" +
+	"\rDroneSnapshot\x121\n" +
+	"\x06drones\x18\x01 \x03(\v2\x19.dwr.drone.v1alpha1.DroneR\x06drones\"\x18\n" +
 	"\x16ListDriverTypesRequest\"\\\n" +
 	"\x17ListDriverTypesResponse\x12A\n" +
 	"\fdriver_types\x18\x01 \x03(\v2\x1e.dwr.drone.v1alpha1.DriverTypeR\vdriverTypes\"p\n" +
@@ -3051,7 +3118,7 @@ func file_dwr_drone_v1alpha1_drone_service_proto_rawDescGZIP() []byte {
 }
 
 var file_dwr_drone_v1alpha1_drone_service_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_dwr_drone_v1alpha1_drone_service_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
+var file_dwr_drone_v1alpha1_drone_service_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
 var file_dwr_drone_v1alpha1_drone_service_proto_goTypes = []any{
 	(Command)(0),                       // 0: dwr.drone.v1alpha1.Command
 	(ConnectionState)(0),               // 1: dwr.drone.v1alpha1.ConnectionState
@@ -3077,36 +3144,37 @@ var file_dwr_drone_v1alpha1_drone_service_proto_goTypes = []any{
 	(*GetDroneResponse)(nil),           // 21: dwr.drone.v1alpha1.GetDroneResponse
 	(*WatchDronesRequest)(nil),         // 22: dwr.drone.v1alpha1.WatchDronesRequest
 	(*WatchDronesResponse)(nil),        // 23: dwr.drone.v1alpha1.WatchDronesResponse
-	(*ListDriverTypesRequest)(nil),     // 24: dwr.drone.v1alpha1.ListDriverTypesRequest
-	(*ListDriverTypesResponse)(nil),    // 25: dwr.drone.v1alpha1.ListDriverTypesResponse
-	(*CreateDroneRequest)(nil),         // 26: dwr.drone.v1alpha1.CreateDroneRequest
-	(*CreateDroneResponse)(nil),        // 27: dwr.drone.v1alpha1.CreateDroneResponse
-	(*DeleteDroneRequest)(nil),         // 28: dwr.drone.v1alpha1.DeleteDroneRequest
-	(*DeleteDroneResponse)(nil),        // 29: dwr.drone.v1alpha1.DeleteDroneResponse
-	(*UpdateDroneConfigRequest)(nil),   // 30: dwr.drone.v1alpha1.UpdateDroneConfigRequest
-	(*UpdateDroneConfigResponse)(nil),  // 31: dwr.drone.v1alpha1.UpdateDroneConfigResponse
-	(*TakeoffRequest)(nil),             // 32: dwr.drone.v1alpha1.TakeoffRequest
-	(*TakeoffResponse)(nil),            // 33: dwr.drone.v1alpha1.TakeoffResponse
-	(*LandRequest)(nil),                // 34: dwr.drone.v1alpha1.LandRequest
-	(*LandResponse)(nil),               // 35: dwr.drone.v1alpha1.LandResponse
-	(*EmergencyRequest)(nil),           // 36: dwr.drone.v1alpha1.EmergencyRequest
-	(*EmergencyResponse)(nil),          // 37: dwr.drone.v1alpha1.EmergencyResponse
-	(*AcquireLeaseRequest)(nil),        // 38: dwr.drone.v1alpha1.AcquireLeaseRequest
-	(*AcquireLeaseResponse)(nil),       // 39: dwr.drone.v1alpha1.AcquireLeaseResponse
-	(*ReleaseLeaseRequest)(nil),        // 40: dwr.drone.v1alpha1.ReleaseLeaseRequest
-	(*ReleaseLeaseResponse)(nil),       // 41: dwr.drone.v1alpha1.ReleaseLeaseResponse
-	(*SetLeasePolicyRequest)(nil),      // 42: dwr.drone.v1alpha1.SetLeasePolicyRequest
-	(*SetLeasePolicyResponse)(nil),     // 43: dwr.drone.v1alpha1.SetLeasePolicyResponse
-	(*AnswerLeaseRequestRequest)(nil),  // 44: dwr.drone.v1alpha1.AnswerLeaseRequestRequest
-	(*AnswerLeaseRequestResponse)(nil), // 45: dwr.drone.v1alpha1.AnswerLeaseRequestResponse
-	(*PreloadMapRequest)(nil),          // 46: dwr.drone.v1alpha1.PreloadMapRequest
-	(*PreloadMapResponse)(nil),         // 47: dwr.drone.v1alpha1.PreloadMapResponse
-	(*GetClockRequest)(nil),            // 48: dwr.drone.v1alpha1.GetClockRequest
-	(*GetClockResponse)(nil),           // 49: dwr.drone.v1alpha1.GetClockResponse
-	(VideoCodec)(0),                    // 50: dwr.drone.v1alpha1.VideoCodec
-	(*durationpb.Duration)(nil),        // 51: google.protobuf.Duration
-	(*structpb.Struct)(nil),            // 52: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),      // 53: google.protobuf.Timestamp
+	(*DroneSnapshot)(nil),              // 24: dwr.drone.v1alpha1.DroneSnapshot
+	(*ListDriverTypesRequest)(nil),     // 25: dwr.drone.v1alpha1.ListDriverTypesRequest
+	(*ListDriverTypesResponse)(nil),    // 26: dwr.drone.v1alpha1.ListDriverTypesResponse
+	(*CreateDroneRequest)(nil),         // 27: dwr.drone.v1alpha1.CreateDroneRequest
+	(*CreateDroneResponse)(nil),        // 28: dwr.drone.v1alpha1.CreateDroneResponse
+	(*DeleteDroneRequest)(nil),         // 29: dwr.drone.v1alpha1.DeleteDroneRequest
+	(*DeleteDroneResponse)(nil),        // 30: dwr.drone.v1alpha1.DeleteDroneResponse
+	(*UpdateDroneConfigRequest)(nil),   // 31: dwr.drone.v1alpha1.UpdateDroneConfigRequest
+	(*UpdateDroneConfigResponse)(nil),  // 32: dwr.drone.v1alpha1.UpdateDroneConfigResponse
+	(*TakeoffRequest)(nil),             // 33: dwr.drone.v1alpha1.TakeoffRequest
+	(*TakeoffResponse)(nil),            // 34: dwr.drone.v1alpha1.TakeoffResponse
+	(*LandRequest)(nil),                // 35: dwr.drone.v1alpha1.LandRequest
+	(*LandResponse)(nil),               // 36: dwr.drone.v1alpha1.LandResponse
+	(*EmergencyRequest)(nil),           // 37: dwr.drone.v1alpha1.EmergencyRequest
+	(*EmergencyResponse)(nil),          // 38: dwr.drone.v1alpha1.EmergencyResponse
+	(*AcquireLeaseRequest)(nil),        // 39: dwr.drone.v1alpha1.AcquireLeaseRequest
+	(*AcquireLeaseResponse)(nil),       // 40: dwr.drone.v1alpha1.AcquireLeaseResponse
+	(*ReleaseLeaseRequest)(nil),        // 41: dwr.drone.v1alpha1.ReleaseLeaseRequest
+	(*ReleaseLeaseResponse)(nil),       // 42: dwr.drone.v1alpha1.ReleaseLeaseResponse
+	(*SetLeasePolicyRequest)(nil),      // 43: dwr.drone.v1alpha1.SetLeasePolicyRequest
+	(*SetLeasePolicyResponse)(nil),     // 44: dwr.drone.v1alpha1.SetLeasePolicyResponse
+	(*AnswerLeaseRequestRequest)(nil),  // 45: dwr.drone.v1alpha1.AnswerLeaseRequestRequest
+	(*AnswerLeaseRequestResponse)(nil), // 46: dwr.drone.v1alpha1.AnswerLeaseRequestResponse
+	(*PreloadMapRequest)(nil),          // 47: dwr.drone.v1alpha1.PreloadMapRequest
+	(*PreloadMapResponse)(nil),         // 48: dwr.drone.v1alpha1.PreloadMapResponse
+	(*GetClockRequest)(nil),            // 49: dwr.drone.v1alpha1.GetClockRequest
+	(*GetClockResponse)(nil),           // 50: dwr.drone.v1alpha1.GetClockResponse
+	(VideoCodec)(0),                    // 51: dwr.drone.v1alpha1.VideoCodec
+	(*durationpb.Duration)(nil),        // 52: google.protobuf.Duration
+	(*structpb.Struct)(nil),            // 53: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),      // 54: google.protobuf.Timestamp
 }
 var file_dwr_drone_v1alpha1_drone_service_proto_depIdxs = []int32{
 	13, // 0: dwr.drone.v1alpha1.Drone.config:type_name -> dwr.drone.v1alpha1.DroneConfig
@@ -3120,65 +3188,67 @@ var file_dwr_drone_v1alpha1_drone_service_proto_depIdxs = []int32{
 	12, // 8: dwr.drone.v1alpha1.Drone.estimators:type_name -> dwr.drone.v1alpha1.Estimator
 	6,  // 9: dwr.drone.v1alpha1.Drone.last_command_failure:type_name -> dwr.drone.v1alpha1.CommandFailure
 	0,  // 10: dwr.drone.v1alpha1.CommandFailure.command:type_name -> dwr.drone.v1alpha1.Command
-	50, // 11: dwr.drone.v1alpha1.Camera.codec:type_name -> dwr.drone.v1alpha1.VideoCodec
+	51, // 11: dwr.drone.v1alpha1.Camera.codec:type_name -> dwr.drone.v1alpha1.VideoCodec
 	3,  // 12: dwr.drone.v1alpha1.Lease.policy:type_name -> dwr.drone.v1alpha1.LeasePolicy
 	4,  // 13: dwr.drone.v1alpha1.Estimator.tracking_state:type_name -> dwr.drone.v1alpha1.TrackingState
 	14, // 14: dwr.drone.v1alpha1.DroneConfig.tello:type_name -> dwr.drone.v1alpha1.TelloConfig
 	15, // 15: dwr.drone.v1alpha1.DroneConfig.virtual:type_name -> dwr.drone.v1alpha1.VirtualConfig
 	16, // 16: dwr.drone.v1alpha1.VirtualConfig.model:type_name -> dwr.drone.v1alpha1.MotionModel
-	51, // 17: dwr.drone.v1alpha1.VirtualConfig.telemetry_interval:type_name -> google.protobuf.Duration
-	51, // 18: dwr.drone.v1alpha1.VirtualConfig.video_interval:type_name -> google.protobuf.Duration
-	52, // 19: dwr.drone.v1alpha1.MotionModel.parameters:type_name -> google.protobuf.Struct
+	52, // 17: dwr.drone.v1alpha1.VirtualConfig.telemetry_interval:type_name -> google.protobuf.Duration
+	52, // 18: dwr.drone.v1alpha1.VirtualConfig.video_interval:type_name -> google.protobuf.Duration
+	53, // 19: dwr.drone.v1alpha1.MotionModel.parameters:type_name -> google.protobuf.Struct
 	13, // 20: dwr.drone.v1alpha1.DriverType.default_config:type_name -> dwr.drone.v1alpha1.DroneConfig
 	5,  // 21: dwr.drone.v1alpha1.ListDronesResponse.drones:type_name -> dwr.drone.v1alpha1.Drone
 	5,  // 22: dwr.drone.v1alpha1.GetDroneResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
 	5,  // 23: dwr.drone.v1alpha1.WatchDronesResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
-	17, // 24: dwr.drone.v1alpha1.ListDriverTypesResponse.driver_types:type_name -> dwr.drone.v1alpha1.DriverType
-	13, // 25: dwr.drone.v1alpha1.CreateDroneRequest.config:type_name -> dwr.drone.v1alpha1.DroneConfig
-	5,  // 26: dwr.drone.v1alpha1.CreateDroneResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
-	13, // 27: dwr.drone.v1alpha1.UpdateDroneConfigRequest.config:type_name -> dwr.drone.v1alpha1.DroneConfig
-	5,  // 28: dwr.drone.v1alpha1.UpdateDroneConfigResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
-	3,  // 29: dwr.drone.v1alpha1.AcquireLeaseRequest.policy:type_name -> dwr.drone.v1alpha1.LeasePolicy
-	10, // 30: dwr.drone.v1alpha1.AcquireLeaseResponse.lease:type_name -> dwr.drone.v1alpha1.Lease
-	3,  // 31: dwr.drone.v1alpha1.SetLeasePolicyRequest.policy:type_name -> dwr.drone.v1alpha1.LeasePolicy
-	53, // 32: dwr.drone.v1alpha1.GetClockResponse.wall_time:type_name -> google.protobuf.Timestamp
-	18, // 33: dwr.drone.v1alpha1.DroneService.ListDrones:input_type -> dwr.drone.v1alpha1.ListDronesRequest
-	20, // 34: dwr.drone.v1alpha1.DroneService.GetDrone:input_type -> dwr.drone.v1alpha1.GetDroneRequest
-	22, // 35: dwr.drone.v1alpha1.DroneService.WatchDrones:input_type -> dwr.drone.v1alpha1.WatchDronesRequest
-	24, // 36: dwr.drone.v1alpha1.DroneService.ListDriverTypes:input_type -> dwr.drone.v1alpha1.ListDriverTypesRequest
-	26, // 37: dwr.drone.v1alpha1.DroneService.CreateDrone:input_type -> dwr.drone.v1alpha1.CreateDroneRequest
-	28, // 38: dwr.drone.v1alpha1.DroneService.DeleteDrone:input_type -> dwr.drone.v1alpha1.DeleteDroneRequest
-	30, // 39: dwr.drone.v1alpha1.DroneService.UpdateDroneConfig:input_type -> dwr.drone.v1alpha1.UpdateDroneConfigRequest
-	32, // 40: dwr.drone.v1alpha1.DroneService.Takeoff:input_type -> dwr.drone.v1alpha1.TakeoffRequest
-	34, // 41: dwr.drone.v1alpha1.DroneService.Land:input_type -> dwr.drone.v1alpha1.LandRequest
-	36, // 42: dwr.drone.v1alpha1.DroneService.Emergency:input_type -> dwr.drone.v1alpha1.EmergencyRequest
-	38, // 43: dwr.drone.v1alpha1.DroneService.AcquireLease:input_type -> dwr.drone.v1alpha1.AcquireLeaseRequest
-	40, // 44: dwr.drone.v1alpha1.DroneService.ReleaseLease:input_type -> dwr.drone.v1alpha1.ReleaseLeaseRequest
-	42, // 45: dwr.drone.v1alpha1.DroneService.SetLeasePolicy:input_type -> dwr.drone.v1alpha1.SetLeasePolicyRequest
-	44, // 46: dwr.drone.v1alpha1.DroneService.AnswerLeaseRequest:input_type -> dwr.drone.v1alpha1.AnswerLeaseRequestRequest
-	46, // 47: dwr.drone.v1alpha1.DroneService.PreloadMap:input_type -> dwr.drone.v1alpha1.PreloadMapRequest
-	48, // 48: dwr.drone.v1alpha1.DroneService.GetClock:input_type -> dwr.drone.v1alpha1.GetClockRequest
-	19, // 49: dwr.drone.v1alpha1.DroneService.ListDrones:output_type -> dwr.drone.v1alpha1.ListDronesResponse
-	21, // 50: dwr.drone.v1alpha1.DroneService.GetDrone:output_type -> dwr.drone.v1alpha1.GetDroneResponse
-	23, // 51: dwr.drone.v1alpha1.DroneService.WatchDrones:output_type -> dwr.drone.v1alpha1.WatchDronesResponse
-	25, // 52: dwr.drone.v1alpha1.DroneService.ListDriverTypes:output_type -> dwr.drone.v1alpha1.ListDriverTypesResponse
-	27, // 53: dwr.drone.v1alpha1.DroneService.CreateDrone:output_type -> dwr.drone.v1alpha1.CreateDroneResponse
-	29, // 54: dwr.drone.v1alpha1.DroneService.DeleteDrone:output_type -> dwr.drone.v1alpha1.DeleteDroneResponse
-	31, // 55: dwr.drone.v1alpha1.DroneService.UpdateDroneConfig:output_type -> dwr.drone.v1alpha1.UpdateDroneConfigResponse
-	33, // 56: dwr.drone.v1alpha1.DroneService.Takeoff:output_type -> dwr.drone.v1alpha1.TakeoffResponse
-	35, // 57: dwr.drone.v1alpha1.DroneService.Land:output_type -> dwr.drone.v1alpha1.LandResponse
-	37, // 58: dwr.drone.v1alpha1.DroneService.Emergency:output_type -> dwr.drone.v1alpha1.EmergencyResponse
-	39, // 59: dwr.drone.v1alpha1.DroneService.AcquireLease:output_type -> dwr.drone.v1alpha1.AcquireLeaseResponse
-	41, // 60: dwr.drone.v1alpha1.DroneService.ReleaseLease:output_type -> dwr.drone.v1alpha1.ReleaseLeaseResponse
-	43, // 61: dwr.drone.v1alpha1.DroneService.SetLeasePolicy:output_type -> dwr.drone.v1alpha1.SetLeasePolicyResponse
-	45, // 62: dwr.drone.v1alpha1.DroneService.AnswerLeaseRequest:output_type -> dwr.drone.v1alpha1.AnswerLeaseRequestResponse
-	47, // 63: dwr.drone.v1alpha1.DroneService.PreloadMap:output_type -> dwr.drone.v1alpha1.PreloadMapResponse
-	49, // 64: dwr.drone.v1alpha1.DroneService.GetClock:output_type -> dwr.drone.v1alpha1.GetClockResponse
-	49, // [49:65] is the sub-list for method output_type
-	33, // [33:49] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	24, // 24: dwr.drone.v1alpha1.WatchDronesResponse.snapshot:type_name -> dwr.drone.v1alpha1.DroneSnapshot
+	5,  // 25: dwr.drone.v1alpha1.DroneSnapshot.drones:type_name -> dwr.drone.v1alpha1.Drone
+	17, // 26: dwr.drone.v1alpha1.ListDriverTypesResponse.driver_types:type_name -> dwr.drone.v1alpha1.DriverType
+	13, // 27: dwr.drone.v1alpha1.CreateDroneRequest.config:type_name -> dwr.drone.v1alpha1.DroneConfig
+	5,  // 28: dwr.drone.v1alpha1.CreateDroneResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
+	13, // 29: dwr.drone.v1alpha1.UpdateDroneConfigRequest.config:type_name -> dwr.drone.v1alpha1.DroneConfig
+	5,  // 30: dwr.drone.v1alpha1.UpdateDroneConfigResponse.drone:type_name -> dwr.drone.v1alpha1.Drone
+	3,  // 31: dwr.drone.v1alpha1.AcquireLeaseRequest.policy:type_name -> dwr.drone.v1alpha1.LeasePolicy
+	10, // 32: dwr.drone.v1alpha1.AcquireLeaseResponse.lease:type_name -> dwr.drone.v1alpha1.Lease
+	3,  // 33: dwr.drone.v1alpha1.SetLeasePolicyRequest.policy:type_name -> dwr.drone.v1alpha1.LeasePolicy
+	54, // 34: dwr.drone.v1alpha1.GetClockResponse.wall_time:type_name -> google.protobuf.Timestamp
+	18, // 35: dwr.drone.v1alpha1.DroneService.ListDrones:input_type -> dwr.drone.v1alpha1.ListDronesRequest
+	20, // 36: dwr.drone.v1alpha1.DroneService.GetDrone:input_type -> dwr.drone.v1alpha1.GetDroneRequest
+	22, // 37: dwr.drone.v1alpha1.DroneService.WatchDrones:input_type -> dwr.drone.v1alpha1.WatchDronesRequest
+	25, // 38: dwr.drone.v1alpha1.DroneService.ListDriverTypes:input_type -> dwr.drone.v1alpha1.ListDriverTypesRequest
+	27, // 39: dwr.drone.v1alpha1.DroneService.CreateDrone:input_type -> dwr.drone.v1alpha1.CreateDroneRequest
+	29, // 40: dwr.drone.v1alpha1.DroneService.DeleteDrone:input_type -> dwr.drone.v1alpha1.DeleteDroneRequest
+	31, // 41: dwr.drone.v1alpha1.DroneService.UpdateDroneConfig:input_type -> dwr.drone.v1alpha1.UpdateDroneConfigRequest
+	33, // 42: dwr.drone.v1alpha1.DroneService.Takeoff:input_type -> dwr.drone.v1alpha1.TakeoffRequest
+	35, // 43: dwr.drone.v1alpha1.DroneService.Land:input_type -> dwr.drone.v1alpha1.LandRequest
+	37, // 44: dwr.drone.v1alpha1.DroneService.Emergency:input_type -> dwr.drone.v1alpha1.EmergencyRequest
+	39, // 45: dwr.drone.v1alpha1.DroneService.AcquireLease:input_type -> dwr.drone.v1alpha1.AcquireLeaseRequest
+	41, // 46: dwr.drone.v1alpha1.DroneService.ReleaseLease:input_type -> dwr.drone.v1alpha1.ReleaseLeaseRequest
+	43, // 47: dwr.drone.v1alpha1.DroneService.SetLeasePolicy:input_type -> dwr.drone.v1alpha1.SetLeasePolicyRequest
+	45, // 48: dwr.drone.v1alpha1.DroneService.AnswerLeaseRequest:input_type -> dwr.drone.v1alpha1.AnswerLeaseRequestRequest
+	47, // 49: dwr.drone.v1alpha1.DroneService.PreloadMap:input_type -> dwr.drone.v1alpha1.PreloadMapRequest
+	49, // 50: dwr.drone.v1alpha1.DroneService.GetClock:input_type -> dwr.drone.v1alpha1.GetClockRequest
+	19, // 51: dwr.drone.v1alpha1.DroneService.ListDrones:output_type -> dwr.drone.v1alpha1.ListDronesResponse
+	21, // 52: dwr.drone.v1alpha1.DroneService.GetDrone:output_type -> dwr.drone.v1alpha1.GetDroneResponse
+	23, // 53: dwr.drone.v1alpha1.DroneService.WatchDrones:output_type -> dwr.drone.v1alpha1.WatchDronesResponse
+	26, // 54: dwr.drone.v1alpha1.DroneService.ListDriverTypes:output_type -> dwr.drone.v1alpha1.ListDriverTypesResponse
+	28, // 55: dwr.drone.v1alpha1.DroneService.CreateDrone:output_type -> dwr.drone.v1alpha1.CreateDroneResponse
+	30, // 56: dwr.drone.v1alpha1.DroneService.DeleteDrone:output_type -> dwr.drone.v1alpha1.DeleteDroneResponse
+	32, // 57: dwr.drone.v1alpha1.DroneService.UpdateDroneConfig:output_type -> dwr.drone.v1alpha1.UpdateDroneConfigResponse
+	34, // 58: dwr.drone.v1alpha1.DroneService.Takeoff:output_type -> dwr.drone.v1alpha1.TakeoffResponse
+	36, // 59: dwr.drone.v1alpha1.DroneService.Land:output_type -> dwr.drone.v1alpha1.LandResponse
+	38, // 60: dwr.drone.v1alpha1.DroneService.Emergency:output_type -> dwr.drone.v1alpha1.EmergencyResponse
+	40, // 61: dwr.drone.v1alpha1.DroneService.AcquireLease:output_type -> dwr.drone.v1alpha1.AcquireLeaseResponse
+	42, // 62: dwr.drone.v1alpha1.DroneService.ReleaseLease:output_type -> dwr.drone.v1alpha1.ReleaseLeaseResponse
+	44, // 63: dwr.drone.v1alpha1.DroneService.SetLeasePolicy:output_type -> dwr.drone.v1alpha1.SetLeasePolicyResponse
+	46, // 64: dwr.drone.v1alpha1.DroneService.AnswerLeaseRequest:output_type -> dwr.drone.v1alpha1.AnswerLeaseRequestResponse
+	48, // 65: dwr.drone.v1alpha1.DroneService.PreloadMap:output_type -> dwr.drone.v1alpha1.PreloadMapResponse
+	50, // 66: dwr.drone.v1alpha1.DroneService.GetClock:output_type -> dwr.drone.v1alpha1.GetClockResponse
+	51, // [51:67] is the sub-list for method output_type
+	35, // [35:51] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_dwr_drone_v1alpha1_drone_service_proto_init() }
@@ -3194,6 +3264,7 @@ func file_dwr_drone_v1alpha1_drone_service_proto_init() {
 	file_dwr_drone_v1alpha1_drone_service_proto_msgTypes[18].OneofWrappers = []any{
 		(*WatchDronesResponse_Drone)(nil),
 		(*WatchDronesResponse_RemovedId)(nil),
+		(*WatchDronesResponse_Snapshot)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -3201,7 +3272,7 @@ func file_dwr_drone_v1alpha1_drone_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_dwr_drone_v1alpha1_drone_service_proto_rawDesc), len(file_dwr_drone_v1alpha1_drone_service_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   45,
+			NumMessages:   46,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -42,6 +42,14 @@ func TestFleetManagement(t *testing.T) {
 		defer f.Close()
 		watch, stop := f.WatchDrones()
 		defer stop()
+		select {
+		case ev := <-watch:
+			if snapshot := ev.GetSnapshot(); snapshot == nil || len(snapshot.Drones) != 0 {
+				t.Fatalf("0 台の初期一覧は %v でした", ev)
+			}
+		default:
+			t.Fatal("0 台の初期一覧が届きませんでした")
+		}
 		a, _ := createVirtual(t, f, "first")
 		b, _ := createVirtual(t, f, "second")
 		if a.Id != "virtual-1" || b.Id != "virtual-2" || a.GenerationId == b.GenerationId || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(a.GenerationId) {
@@ -67,8 +75,13 @@ func TestFleetManagement(t *testing.T) {
 		}
 		initial, done := f.WatchDrones()
 		defer done()
-		if (<-initial).GetDrone().Id != a.Id || (<-initial).GetDrone().Id != b.Id {
-			t.Fatal("最初の一覧の順番が正しくありません")
+		snapshot := (<-initial).GetSnapshot()
+		if drones := snapshot.GetDrones(); len(drones) != 2 || drones[0].Id != a.Id || drones[1].Id != b.Id || len(initial) != 0 {
+			t.Fatalf("最初の一覧は %v でした", snapshot)
+		}
+		snapshot.Drones[0].DisplayName = "changed"
+		if get(t, f, a.Id).DisplayName != "first" {
+			t.Fatal("初期一覧の変更が内部状態に影響しました")
 		}
 		cfg := virtualConfig()
 		cfg.GetVirtual().TelemetryInterval = durationpb.New(20 * time.Millisecond)
@@ -95,6 +108,12 @@ func TestFleetManagement(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("削除の通知がありませんでした")
+		}
+		reconnected, stopNew := f.WatchDrones()
+		defer stopNew()
+		drones := (<-reconnected).GetSnapshot().GetDrones()
+		if len(drones) != 2 || drones[0].Id != a.Id || drones[1].Id != c.Id {
+			t.Fatalf("再購読時の一覧は %v でした", drones)
 		}
 	})
 }
@@ -147,6 +166,70 @@ func TestGroundReconnect(t *testing.T) {
 		synctest.Wait()
 		if get(t, f, a.Id).ConnectionState != connected {
 			t.Fatal("再接続されませんでした")
+		}
+	})
+}
+
+func TestWatchDoesNotLoseConcurrentChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(Options{})
+		defer f.Close()
+		a, _ := createVirtual(t, f, "")
+		lease := acquire(t, f, a.Id, "pilot", ask)
+		type subscription struct {
+			events <-chan *pb.WatchDronesResponse
+			stop   func()
+		}
+		policy := ask
+		for i := range 128 {
+			if policy == ask {
+				policy = lock
+			} else {
+				policy = ask
+			}
+			start := make(chan struct{})
+			subscribed := make(chan subscription, 1)
+			updated := make(chan error, 1)
+			go func() {
+				<-start
+				events, stop := f.WatchDrones()
+				subscribed <- subscription{events, stop}
+			}()
+			if i == 0 {
+				// 購読が途中で待つ場合も, スナップショットの取得と登録の間に変更を落とさない.
+				close(start)
+				synctest.Wait()
+			}
+			go func(policy pb.LeasePolicy) {
+				<-start
+				updated <- f.SetLeasePolicy(a.Id, lease.LeaseId, policy)
+			}(policy)
+			if i != 0 {
+				close(start)
+			}
+			sub := <-subscribed
+			if err := <-updated; err != nil {
+				sub.stop()
+				t.Fatal(err)
+			}
+			drone := (<-sub.events).GetSnapshot().GetDrones()
+			if len(drone) != 1 || drone[0].Id != a.Id {
+				sub.stop()
+				t.Fatalf("最初の一覧は %v でした", drone)
+			}
+			seen := drone[0].GetLease().GetPolicy()
+			for len(sub.events) > 0 {
+				ev := <-sub.events
+				if ev.GetDrone().GetId() != a.Id {
+					sub.stop()
+					t.Fatalf("初期一覧後の通知は %v でした", ev)
+				}
+				seen = ev.GetDrone().GetLease().GetPolicy()
+			}
+			sub.stop()
+			if seen != policy {
+				t.Fatalf("購読 %d で並行したポリシー変更を取りこぼしました: %v", i+1, seen)
+			}
 		}
 	})
 }
