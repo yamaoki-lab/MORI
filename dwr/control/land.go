@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
@@ -104,9 +105,37 @@ func (c *Controller) ObserveTelemetry(t *dronev1alpha1.Telemetry) {
 	}
 }
 
-// DefaultLanded は, 離陸地点と同じ高さにいて, 地面までの距離が正かつ 10 cm 以下の時に着陸したと判断する.
-// 実機での確認前の仮の判断であり, どちらの値も機体が報告している必要がある.
-func DefaultLanded(t *dronev1alpha1.Telemetry) bool {
-	return t != nil && t.HeightM != nil && t.GroundDistanceM != nil &&
-		t.GetHeightM() == 0 && t.GetGroundDistanceM() > 0 && t.GetGroundDistanceM() <= 0.1
+// motorStopTime は, モータが停止したとみなすためにモータの時間が変わらないままでいる必要がある期間.
+// モータの時間は秒単位の整数で数えられ, Tello EDU 実機では離陸後に 0 から初めて増えるまで約 1.3 s かかった.
+const motorStopTime = 2 * time.Second
+
+// NewLandedCheck は既定の着陸判定を返す: 地面までの距離が正かつ 10 cm 以下で,
+// モータの時間が motorStopTime の間変わらないままでいること.
+// どちらの値も機体から報告されている必要がある.
+//
+// 高さは使わない: Tello EDU 実機では着地後の 2 〜 3 s の間, -10 〜 50 cm の高さが報告された.
+// 離陸コマンドを送った後の約 1 s も 10 cm を示すため, 地面までの距離だけでも十分ではない.
+//
+// この判定は最後に見たモータの時間を記憶するため, Controller ごとに専用のものが必要になる.
+// 並行に呼び出してよい.
+func NewLandedCheck() func(*dronev1alpha1.Telemetry) bool {
+	var (
+		mu        sync.Mutex
+		seen      bool
+		motorTime float64
+		since     monotime.Time
+	)
+	return func(t *dronev1alpha1.Telemetry) bool {
+		if t == nil || t.MotorTimeS == nil || t.GroundDistanceM == nil {
+			return false
+		}
+		at := monotime.Time(t.ReceiveMonoNs)
+		mu.Lock()
+		if !seen || t.GetMotorTimeS() != motorTime {
+			seen, motorTime, since = true, t.GetMotorTimeS(), at
+		}
+		stopped := time.Duration(at-since) >= motorStopTime
+		mu.Unlock()
+		return stopped && t.GetGroundDistanceM() > 0 && t.GetGroundDistanceM() <= 0.1
+	}
 }

@@ -23,6 +23,10 @@ const DefaultStateAddr = ":8890"
 // DefaultVideoAddr は, 映像を受け取るローカルのアドレス. ポートは, SDK の説明書で定められた値.
 const DefaultVideoAddr = ":11111"
 
+// DefaultVideoPacketSize は, 2026-12-22 に Tello EDU 実機が送った映像パケットの大きさ.
+// フレーム途中のパケットはすべて, ちょうどこの大きさだった.
+const DefaultVideoPacketSize = 1460
+
 // cameraID は, 前方のカメラの ID. SDK で映像を受け取れるカメラは, これだけ.
 const cameraID = "front"
 
@@ -62,8 +66,9 @@ type Config struct {
 	// VideoAddr は, 映像を受け取るローカルのアドレス. 空なら DefaultVideoAddr. StateAddr と同じく, 変えるのはテストの時だけ.
 	VideoAddr string
 	// VideoPacketSize は, 機体が映像を分割して送る時の, パケットの大きさ (バイト). 意味は h264.NewSplitter の packetSize と同じ.
-	// 0 なら分からないものとして扱い, 各フレームを, 次のフレームの最初の NAL ユニットが届き終えるまで待って渡す.
-	// 1460 と言われているが, 実機で確かめるまで既定にはしない. 実際より大きい値にすると, 全てのフレームが途中で切れる.
+	// 0 なら DefaultVideoPacketSize.
+	// 負の値は大きさが不明であることを意味し, 各フレームは次のフレームの先頭の NAL ユニットが届いてから渡される.
+	// 実際より大きい値にすると, 全てのフレームが途中で切れる.
 	VideoPacketSize int
 }
 
@@ -93,6 +98,12 @@ func New(cfg Config) *Driver {
 	}
 	if cfg.VideoAddr == "" {
 		cfg.VideoAddr = DefaultVideoAddr
+	}
+	switch {
+	case cfg.VideoPacketSize == 0:
+		cfg.VideoPacketSize = DefaultVideoPacketSize
+	case cfg.VideoPacketSize < 0:
+		cfg.VideoPacketSize = 0 // h264.NewSplitter は 0 を不明として扱う.
 	}
 	return &Driver{cfg: cfg, connectInterval: connectInterval, linkTimeout: linkTimeout}
 }

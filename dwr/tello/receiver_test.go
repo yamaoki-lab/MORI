@@ -163,8 +163,9 @@ func TestVideo(t *testing.T) {
 		packetSize int
 		frames     int
 	}{
-		{"大きさが分からない時は, 次のフレームが届き終えるまで待つ", 0, len(want) - 2},
+		{"大きさが分からない時は, 次のフレームが届ききるまで待つ", -1, len(want) - 2},
 		{"大きさが分かっている時は, 全てのフレームをすぐに渡す", 1460, len(want)},
+		{"0 なら 1460 とみなす", 0, len(want)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, got := tellotest.NewServer(t), newSink()
