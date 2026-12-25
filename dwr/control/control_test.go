@@ -16,6 +16,7 @@ const (
 	testTTL       = 20 * time.Millisecond
 	testResend    = 40 * time.Millisecond
 	testEmergency = 10 * time.Millisecond
+	testLand      = 40 * time.Millisecond
 )
 
 var errSend = errors.New("送信エラー")
@@ -30,6 +31,7 @@ type fakeDriver struct {
 	mu        sync.Mutex
 	sent      []transmission
 	takeoff   func(context.Context) error
+	land      func(context.Context) error
 	sendRC    func() error
 	emergency func() error
 	stop      func() error
@@ -69,7 +71,13 @@ func (d *fakeDriver) Takeoff(ctx context.Context) error {
 	}
 	return nil
 }
-func (*fakeDriver) Land(context.Context) error { return nil }
+func (d *fakeDriver) Land(ctx context.Context) error {
+	d.record("land", driver.RC{})
+	if d.land != nil {
+		return d.land(ctx)
+	}
+	return nil
+}
 func (d *fakeDriver) Emergency() error {
 	d.record("emergency", driver.RC{})
 	if d.emergency != nil {
@@ -86,7 +94,7 @@ func (d *fakeDriver) SendRC(rc driver.RC) error {
 }
 
 func newTestController(d *fakeDriver) *Controller {
-	return newController(d, testTTL, testResend, testEmergency)
+	return newController(d, nil, testTTL, testResend, testLand, testEmergency)
 }
 
 func checkCommands(t *testing.T, d *fakeDriver, name string, count int) {
