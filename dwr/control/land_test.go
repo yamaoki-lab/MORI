@@ -261,9 +261,20 @@ func TestLandedCheck(t *testing.T) {
 			{"h:50;tof:10;time:27;", 3 * s, true},
 		}},
 		{"離陸コマンドを送った直後の地上の状態では着陸と判断しない", []sample{
-			{"h:0;tof:10;time:0;", 0, false},
-			{"h:0;tof:10;time:0;", 1300 * s / 1000, false},
-			{"h:10;tof:33;time:1;", 1400 * s / 1000, false},
+			{"h:0;tof:10;time:0;", 5 * s, false},
+			{"h:0;tof:10;time:0;", 6300 * s / 1000, false},
+			{"h:10;tof:33;time:1;", 6400 * s / 1000, false},
+		}},
+		{"同じモータ時間が 2 秒続くまで待つ", []sample{
+			{"tof:10;time:5;", 0, false},
+			{"tof:10;time:5;", 1999 * s / 1000, false},
+			{"tof:10;time:5;", 2 * s, true},
+		}},
+		{"モータ時間が減ったら数え直す", []sample{
+			{"tof:10;time:12;", 0, false},
+			{"tof:10;time:0;", 3 * s, false},
+			{"tof:10;time:0;", 4999 * s / 1000, false},
+			{"tof:10;time:0;", 5 * s, true},
 		}},
 		{"地面までの距離が 10 cm を超える", []sample{
 			{"tof:11;time:5;", 0, false},
@@ -295,11 +306,62 @@ func TestLandedCheck(t *testing.T) {
 			}
 			for _, x := range tc.samples {
 				if got := landed(converted(t, x.state, x.at)); got != x.want {
-					t.Errorf("%s at %v = %v, want %v", x.state, time.Duration(x.at), got, x.want)
+					t.Errorf("%s を %v に受け取った時の判定は %v でした. 期待値は %v です", x.state, time.Duration(x.at), got, x.want)
 				}
 			}
 		})
 	}
+}
+
+func TestLandedCheckConcurrent(t *testing.T) {
+	landed := NewLandedCheck()
+	samples := []*dronev1alpha1.Telemetry{
+		converted(t, "tof:10;time:0;", 0),
+		converted(t, "tof:10;time:1;", 1),
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for _, sample := range samples {
+		wg.Go(func() {
+			<-start
+			for range 64 {
+				if landed(sample) {
+					t.Error("2 秒を経過する前に着陸と判断しました")
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+}
+
+func TestLandedCheckAcrossFlights(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+
+		for i := 1; i <= 2; i++ {
+			if err := c.Takeoff(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			result := asyncLand(c, t.Context())
+			synctest.Wait()
+			c.ObserveTelemetry(converted(t, "tof:10;time:12;", monotime.Now()))
+			synctest.Wait()
+			select {
+			case err := <-result:
+				t.Fatalf("%d 回目の飛行で最初の状態を受け取っただけで着陸が終了しました. 結果は %v です", i, err)
+			default:
+			}
+			time.Sleep(2 * time.Second)
+			c.ObserveTelemetry(converted(t, "tof:10;time:12;", monotime.Now()))
+			if err := landResult(t, result); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+		}
+	})
 }
 
 func TestLandTelemetry(t *testing.T) {

@@ -64,7 +64,8 @@ type Controller struct {
 }
 
 // New は, d への送信ループを作る. Driver の Start より前に作ってもよく, 離陸を命じるまでは RC を送らない.
-// isLanded は, 着陸したかを変換済みのテレメトリから判断する関数. nil なら NewLandedCheck の関数を使う.
+// isLanded は, 着陸したかを変換済みのテレメトリから判断する関数. nil なら着陸ごとに NewLandedCheck で新しい判定を作る.
+// NewLandedCheck() の結果を直接渡すと, 同じ判定を複数の着陸で使い回すことになる.
 // 呼び出し側は telemetry.Convert で変換した状態を ObserveTelemetry に渡す.
 func New(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool) *Controller {
 	return newController(d, isLanded, rcTTL, rcInterval, landInterval, emergencyInterval)

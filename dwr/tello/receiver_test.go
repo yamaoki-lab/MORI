@@ -166,6 +166,7 @@ func TestVideo(t *testing.T) {
 		{"大きさが分からない時は, 次のフレームが届ききるまで待つ", -1, len(want) - 2},
 		{"大きさが分かっている時は, 全てのフレームをすぐに渡す", 1460, len(want)},
 		{"0 なら 1460 とみなす", 0, len(want)},
+		{"指定した大きさでフレームを分割する", 1000, len(want)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, got := tellotest.NewServer(t), newSink()
@@ -177,11 +178,15 @@ func TestVideo(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := monotime.Now()
-			s.SendVideo(t, videoAddr(d), video, 1460)
+			packetSize := tt.packetSize
+			if packetSize <= 0 {
+				packetSize = 1460
+			}
+			s.SendVideo(t, videoAddr(d), video, packetSize)
 			for i, want := range want[:tt.frames] {
 				f, ok := got.next(t).(frame)
 				if !ok || f.camera != d.Cameras()[0].ID || !bytes.Equal(f.au.Data, want.Data) || f.au.Keyframe != want.Keyframe {
-					t.Fatalf("frame %d from %q differs from the sent one", i, f.camera)
+					t.Fatalf("カメラ %q のフレーム %d が送信した内容と異なりました", f.camera, i)
 				}
 				if f.au.ReceivedAt < before || f.au.ReceivedAt > monotime.Now() {
 					t.Errorf("frame %d received at %d, want after %d", i, f.au.ReceivedAt, before)
