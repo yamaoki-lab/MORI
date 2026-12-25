@@ -264,5 +264,6 @@ func (d *Driver) SendRC(rc driver.RC) error {
 func rcCommand(rc driver.RC) string {
 	rc = rc.Clamp()
 	unit := func(v float64) int { return int(math.Round(v * 100)) }
-	return fmt.Sprintf("rc %d %d %d %d", unit(rc.Right), unit(rc.Forward), unit(rc.Up), unit(rc.Yaw))
+	// SDK の a, b, c, d はそれぞれ右, 前, 上, 右旋回が正.
+	return fmt.Sprintf("rc %d %d %d %d", unit(-rc.X), unit(rc.Z), unit(rc.Y), unit(-rc.Yaw))
 }
