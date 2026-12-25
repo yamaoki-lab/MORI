@@ -106,6 +106,7 @@ type DroneServiceClient interface {
 	// 要求の終了後も, 着陸をテレメトリで確かめるまで, 送信ごとに期限を設けて再送する.
 	// リースを解放し, 飛行中は保持者の RC に代わって 0 を送り続ける.
 	// LANDING または STOPPED の間はリースを取得できない.
+	// 緊急停止の再送中は着陸要求を受け付けない.
 	Land(context.Context, *connect.Request[v1alpha1.LandRequest]) (*connect.Response[v1alpha1.LandResponse], error)
 	// Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
 	// リースを解放し, RC を停止する.
@@ -377,6 +378,7 @@ type DroneServiceHandler interface {
 	// 要求の終了後も, 着陸をテレメトリで確かめるまで, 送信ごとに期限を設けて再送する.
 	// リースを解放し, 飛行中は保持者の RC に代わって 0 を送り続ける.
 	// LANDING または STOPPED の間はリースを取得できない.
+	// 緊急停止の再送中は着陸要求を受け付けない.
 	Land(context.Context, *connect.Request[v1alpha1.LandRequest]) (*connect.Response[v1alpha1.LandResponse], error)
 	// Emergency はただちにモータを停止する. どのクライアントも送信できる. ドローンは落下する.
 	// リースを解放し, RC を停止する.
