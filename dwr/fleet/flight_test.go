@@ -463,6 +463,9 @@ func TestLandUsesFreshAttemptContexts(t *testing.T) {
 		if len(first) != 1 || first[0].Err() != nil {
 			t.Fatal("最初の着陸に有効な ctx が渡りませんでした")
 		}
+		if err := f.Land(a.Id); err != nil {
+			t.Fatalf("着陸中の 2 回目の要求の結果は %v でした", err)
+		}
 		time.Sleep(1024 * time.Millisecond)
 		synctest.Wait()
 		attempts := d.attempts()

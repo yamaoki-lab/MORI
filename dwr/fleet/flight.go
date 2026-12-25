@@ -82,6 +82,7 @@ func (f *Fleet) Takeoff(ctx context.Context, id, leaseID string) error {
 }
 
 // Land は, 操縦権にかかわらず着陸を開始する. 再送は地上を確認するまで続ける.
+// 着陸中の要求は同じ着陸にまとめる. 緊急停止の再送中は control.ErrBusy を返す.
 func (f *Fleet) Land(id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

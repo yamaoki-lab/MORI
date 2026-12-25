@@ -26,6 +26,8 @@ var (
 	ErrStopped = errors.New("control: 停止しています")
 	// ErrBusy は, 飛行中や安全コマンドの処理中で, 離陸または着陸を新たに始められない時のエラー.
 	ErrBusy = errors.New("control: 飛行中か安全コマンドの処理中です")
+	// ErrGrounded は, 地上と判断して RC を送らなかった時のエラー.
+	ErrGrounded = errors.New("control: 地上では RC を送れません")
 	// ErrEmergency は, 着陸の途中で緊急停止が割り込んだ時のエラー.
 	ErrEmergency = errors.New("control: 緊急停止が割り込みました")
 )
@@ -49,11 +51,13 @@ type Controller struct {
 	lastLanding   *landing // 応答待ちをやめても, 機体に届いた着陸の結果は状態から判断できる.
 	emergencies   int
 	rc            driver.RC
+	groundNeutral bool // 着陸を確認した後, 最後に送った RC を 0 に戻す必要があるかを表す.
 	expires       time.Time
 	resend        time.Time
 
 	// RC の送出順だけを揃える. 応答待ちや緊急停止はこのロックを使わない.
 	rcMu        sync.Mutex
+	lastRC      driver.RC // 最後に送信できた操作. rcMu で守る.
 	wake        chan struct{}
 	done        chan struct{}
 	wg          sync.WaitGroup
@@ -132,16 +136,29 @@ func (c *Controller) BeginTakeoff(ctx context.Context) (<-chan error, error) {
 	return result, nil
 }
 
-// SendRC は, 飛行中なら新しい操作をすぐ送る. 地上と着陸中は操作を受け流す.
+// SendRC は, 飛行中なら新しい操作をすぐ送る. 地上では ErrGrounded を返し, 着陸処理中の操作は無視する.
 func (c *Controller) SendRC(rc driver.RC) error {
 	c.rcMu.Lock()
 	defer c.rcMu.Unlock()
 	c.mu.Lock()
+	if c.active && c.landing == nil && c.groundNeutral {
+		// 着陸の直後に再離陸しても, 新しい操作より先に前の飛行の RC を 0 に戻す.
+		c.wg.Add(1)
+		defer c.wg.Done()
+		c.groundNeutral = false
+		c.mu.Unlock()
+		c.sendGroundNeutral()
+		c.mu.Lock()
+	}
 	if c.stopped {
 		c.mu.Unlock()
 		return ErrStopped
 	}
-	if !c.active || c.landing != nil {
+	if !c.active {
+		c.mu.Unlock()
+		return ErrGrounded
+	}
+	if c.landing != nil {
 		c.mu.Unlock()
 		return nil
 	}
@@ -153,7 +170,7 @@ func (c *Controller) SendRC(rc driver.RC) error {
 	c.wg.Add(1)
 	c.mu.Unlock()
 	defer c.wg.Done()
-	return c.driver.SendRC(rc)
+	return c.writeRC(rc)
 }
 
 // SetRC は, 送信を待たず, 次に送る操作と期限を置き換える. validFor が 0 以下なら直ちに 0 を送る.
@@ -191,6 +208,7 @@ func (c *Controller) BeginEmergencyReporting(report func(error)) (<-chan error, 
 		return nil, ErrStopped
 	}
 	c.active = false
+	c.groundNeutral = false
 	c.lastLanding = nil
 	c.notifyRC()
 	if c.takeoffCancel != nil {
@@ -238,6 +256,7 @@ func (c *Controller) LinkClosed() {
 
 func (c *Controller) cancelFlight() {
 	c.active = false
+	c.groundNeutral = false
 	c.lastLanding = nil
 	if c.takeoffCancel != nil {
 		c.takeoffCancel()
@@ -248,18 +267,18 @@ func (c *Controller) cancelFlight() {
 }
 
 // Stop は, 新しい命令を断り, 緊急停止の再送が終わってからドライバを止め, 全ての送信処理の終了を待つ.
-// 飛行中は最後に 0 の RC 送信を試みる. 送信が滞れば, 猶予の後にドライバを止めて送信を打ち切る.
+// 飛行中, または着陸時に最後の RC を 0 に戻す処理が残っていれば, 0 の送信を試みる. 送信が滞れば, 猶予の後にドライバを止めて送信を打ち切る.
 func (c *Controller) Stop() error {
 	c.stopOnce.Do(func() {
 		c.mu.Lock()
 		c.stopped = true
-		active := c.active
+		active, groundNeutral := c.active, c.groundNeutral
 		c.cancelFlight()
 		close(c.done)
 		c.mu.Unlock()
 		c.emergencyWG.Wait()
-		if active {
-			c.stopErr = c.stopWithNeutralRC()
+		if active || groundNeutral {
+			c.stopErr = c.stopWithNeutralRC(active)
 		} else {
 			c.stopErr = c.driver.Stop()
 		}

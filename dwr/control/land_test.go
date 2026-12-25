@@ -12,6 +12,7 @@ import (
 	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 	"github.com/yamaoki-lab/MORI/dwr/telemetry"
+	"github.com/yamaoki-lab/MORI/dwr/tello"
 )
 
 // TestLandRetry は, すぐにエラーが返る場合と応答が失われる場合の両方で, 間隔を空けて着陸を送り直すことを確かめる.
@@ -39,18 +40,17 @@ func TestLandRetry(t *testing.T) {
 		checkCommands(t, d, "land", 1)
 		checkCommands(t, d, "rc", 2)
 		c.SendRC(driver.RC{X: 1})
-		for i := 1; i < 3; i++ {
+		const attemptsUntilGround = 12
+		for i := 1; i < attemptsUntilGround; i++ {
 			time.Sleep(testLand - time.Millisecond)
 			checkCommands(t, d, "land", i)
 			time.Sleep(time.Millisecond)
 			checkCommands(t, d, "land", i+1)
 			if got := d.commands("land")[i].at; !got.Equal(start.Add(time.Duration(i) * testLand)) {
-				t.Errorf("着陸の送出時刻 = %v", got)
+				t.Errorf("着陸の送出時刻は %v でした", got)
 			}
 		}
 		// ok が返っても, 着陸の確証が無ければ再送する.
-		time.Sleep(testLand)
-		checkCommands(t, d, "land", 4)
 		if c.LastLandAck() == 0 {
 			t.Fatal("着陸への応答が記録されませんでした")
 		}
@@ -67,7 +67,7 @@ func TestLandRetry(t *testing.T) {
 		c.SendRC(driver.RC{Y: 1})
 		time.Sleep(3 * testResend)
 		checkCommands(t, d, "rc", len(rc))
-		checkCommands(t, d, "land", 4)
+		checkCommands(t, d, "land", attemptsUntilGround)
 	})
 }
 
@@ -472,26 +472,335 @@ func TestDefaultTiming(t *testing.T) {
 
 // TestCanceledLandTelemetry は, 着陸の再送をやめた後に機体が着陸した場合にも RC を止めることを確かめる.
 func TestCanceledLandTelemetry(t *testing.T) {
+	for _, last := range []driver.RC{{}, {Z: 1}} {
+		synctest.Test(t, func(t *testing.T) {
+			d := &fakeDriver{land: noReply}
+			c := newTestController(d)
+			defer c.Stop()
+			if err := c.Takeoff(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := asyncLand(c, ctx)
+			checkCommands(t, d, "land", 1)
+			cancel()
+			if err := landResult(t, result); err != context.Canceled {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Minute)
+			if err := c.SendRC(last); err != nil {
+				t.Fatal(err)
+			}
+			count := len(d.commands("rc"))
+			observeGround(t, c)
+			if last != (driver.RC{}) {
+				count++
+			}
+			checkCommands(t, d, "rc", count)
+			if got := d.commands("rc")[count-1].rc; got != (driver.RC{}) {
+				t.Fatalf("着陸時に最後に送った RC は %+v でした", got)
+			}
+			if err := c.SendRC(driver.RC{Z: 1}); !errors.Is(err, ErrGrounded) {
+				t.Fatalf("着陸後の SendRC の結果は %v でした. 期待値は ErrGrounded です", err)
+			}
+			c.SetRC(driver.RC{Z: 1}, time.Hour)
+			time.Sleep(2 * testResend)
+			checkCommands(t, d, "rc", count)
+			checkCommands(t, d, "land", 1)
+		})
+	}
+}
+
+func TestLandNeutralFollowsInFlightRC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		d := &fakeDriver{land: noReply, sendRC: func() error { <-release; return nil }}
+		c := newTestController(d)
+		defer c.Stop()
+		defer unblock()
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		forward := driver.RC{Z: 1}
+		c.SetRC(forward, time.Hour)
+		checkCommands(t, d, "rc", 1)
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		checkCommands(t, d, "rc", 1)
+		unblock()
+		checkCommands(t, d, "rc", 2)
+		if got := d.commands("rc"); got[0].rc != forward || got[1].rc != (driver.RC{}) {
+			t.Fatalf("着陸前後に送った RC は %v でした", got)
+		}
+		time.Sleep(2 * testResend)
+		checkCommands(t, d, "rc", 2)
+	})
+}
+
+func TestLandNeutralAfterFailedZero(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var sends int
+		d := &fakeDriver{land: noReply, sendRC: func() error {
+			sends++
+			if sends == 2 {
+				return errSend
+			}
+			return nil
+		}}
+		c := newTestController(d)
+		defer c.Stop()
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SendRC(driver.RC{Z: 1}); err != nil {
+			t.Fatal(err)
+		}
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "rc", 2)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * testResend)
+		checkCommands(t, d, "rc", 3)
+		if got := d.commands("rc")[2].rc; got != (driver.RC{}) {
+			t.Fatalf("着陸確認に続く RC は %+v でした", got)
+		}
+	})
+}
+
+func TestStopDrainsLandingNeutralRC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		d := &fakeDriver{land: noReply, sendRC: func() error { <-release; return nil }}
+		d.stop = func() error {
+			if got := d.commands("rc"); len(got) != 2 || got[1].rc != (driver.RC{}) {
+				t.Errorf("ドライバを止める前の RC は %v でした", got)
+			}
+			return nil
+		}
+		c := newTestController(d)
+		defer c.Stop()
+		defer unblock()
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c.SetRC(driver.RC{Z: 1}, time.Hour)
+		checkCommands(t, d, "rc", 1)
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		stopped := make(chan error, 1)
+		go func() { stopped <- c.Stop() }()
+		// Stop が新規操作を禁止するまで待ってから, 送信中の RC を戻す.
+		<-c.done
+		unblock()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		checkCommands(t, d, "rc", 2)
+	})
+}
+
+func TestTakeoffDiscardsCanceledLandEvidence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := &fakeDriver{land: noReply}
 		c := newTestController(d)
 		defer c.Stop()
-		c.Takeoff(t.Context())
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		result := asyncLand(c, ctx)
 		checkCommands(t, d, "land", 1)
 		cancel()
-		if err := landResult(t, result); err != context.Canceled {
+		if err := landResult(t, result); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if err := c.Takeoff(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		observeGround(t, c)
-		count := len(d.commands("rc"))
-		c.SendRC(driver.RC{Z: 1})
-		time.Sleep(2 * testResend)
-		checkCommands(t, d, "rc", count)
-		checkCommands(t, d, "land", 1)
+		forward := driver.RC{Z: 1}
+		if err := c.SendRC(forward); err != nil {
+			t.Fatalf("離陸直後の地上状態で RC が拒否されました. 結果は %v です", err)
+		}
+		checkCommands(t, d, "rc", 1)
+		if got := d.commands("rc")[0].rc; got != forward {
+			t.Fatalf("離陸後に送った RC は %+v でした", got)
+		}
 	})
+}
+
+func TestEmergencyCancelsLandBeforeSending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempt context.Context
+		d := &fakeDriver{
+			land: func(ctx context.Context) error {
+				attempt = ctx
+				return noReply(ctx)
+			},
+			emergency: func() error {
+				if !errors.Is(context.Cause(attempt), ErrEmergency) {
+					t.Error("緊急停止を送る時に着陸を打ち切っていませんでした")
+				}
+				return nil
+			},
+		}
+		c := newTestController(d)
+		defer c.Stop()
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		if err := c.Emergency(); err != nil {
+			t.Fatal(err)
+		}
+		if err := landResult(t, result); !errors.Is(err, ErrEmergency) {
+			t.Fatalf("緊急停止で打ち切った着陸の結果は %v でした", err)
+		}
+	})
+}
+
+func TestGroundedLandDoesNotSendRC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+		if err := c.SendRC(driver.RC{}); !errors.Is(err, ErrGrounded) {
+			t.Fatalf("離陸前の SendRC の結果は %v でした", err)
+		}
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		c.ObserveTelemetry(nil)
+		time.Sleep(testLand + testResend)
+		checkCommands(t, d, "rc", 0)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		checkCommands(t, d, "rc", 0)
+	})
+}
+
+func TestLandAdmissionWhileBusyOrStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		ctx, cancel := context.WithTimeout(t.Context(), testEmergency)
+		defer cancel()
+		if err := c.Takeoff(ctx); !errors.Is(err, ErrBusy) {
+			t.Fatalf("着陸中の Takeoff の結果は %v でした", err)
+		}
+		if err := c.Land(ctx); !errors.Is(err, ErrBusy) {
+			t.Fatalf("着陸中の 2 回目の Land の結果は %v でした", err)
+		}
+		if err := c.Emergency(); err != nil {
+			t.Fatal(err)
+		}
+		if err := landResult(t, result); !errors.Is(err, ErrEmergency) {
+			t.Fatal(err)
+		}
+		if err := c.Land(ctx); !errors.Is(err, ErrBusy) {
+			t.Fatalf("緊急停止の再送中の Land の結果は %v でした", err)
+		}
+		checkCommands(t, d, "land", 1)
+		if err := c.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Land(ctx); !errors.Is(err, ErrStopped) {
+			t.Fatalf("Stop 後の Land の結果は %v でした", err)
+		}
+	})
+}
+
+func TestStopWaitsForLand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		d := &fakeDriver{land: func(ctx context.Context) error {
+			<-ctx.Done()
+			<-release
+			return ctx.Err()
+		}}
+		c := newTestController(d)
+		defer c.Stop()
+		defer unblock()
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		stopped := make(chan error, 1)
+		go func() { stopped <- c.Stop() }()
+		checkCommands(t, d, "stop", 1)
+		select {
+		case err := <-stopped:
+			t.Fatalf("Land が戻る前に Stop が戻りました. 結果は %v です", err)
+		default:
+		}
+		unblock()
+		if err := landResult(t, result); !errors.Is(err, ErrStopped) {
+			t.Fatalf("Stop で打ち切った着陸の結果は %v でした", err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("Land が戻っても Stop が戻りませんでした")
+		}
+	})
+}
+
+func TestLandReturnsLastDriverError(t *testing.T) {
+	for _, driverErr := range []error{
+		errors.Join(driver.ErrNotSent, tello.ErrNotStarted),
+		errors.Join(driver.ErrNotSent, context.DeadlineExceeded),
+	} {
+		t.Run(driverErr.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				d := &fakeDriver{land: func(ctx context.Context) error {
+					attempts++
+					switch attempts {
+					case 1:
+						return errSend
+					case 2:
+						return driverErr
+					case 3:
+						return noReply(ctx)
+					default:
+						return nil
+					}
+				}}
+				c := newTestController(d)
+				defer c.Stop()
+				cause := errors.New("着陸要求を取り消しました")
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				result := asyncLand(c, ctx)
+				time.Sleep(3 * testLand)
+				checkCommands(t, d, "land", 4)
+				cancel(cause)
+				err := landResult(t, result)
+				if !errors.Is(err, cause) || !errors.Is(err, driverErr) || errors.Is(err, errSend) {
+					t.Fatalf("着陸を打ち切った時の結果は %v でした. 期待する原因は %v と %v です", err, cause, driverErr)
+				}
+				if !errors.Is(driverErr, context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("単なる応答待ちの期限切れが失敗に含まれました. 結果は %v です", err)
+				}
+			})
+		})
+	}
 }
 
 func TestLandingEvidenceAfterLoss(t *testing.T) {
@@ -517,5 +826,85 @@ func TestLandingEvidenceAfterLoss(t *testing.T) {
 		if err := landResult(t, result); err != nil {
 			t.Fatal(err)
 		}
+	})
+}
+
+// TestRetakeoffSendsPendingNeutralFirst は, 着陸を確認し, RC のループが 0 を送る前に再離陸しても,
+// 新しい操作より先に前の飛行の RC を 0 に戻すことを確かめる.
+// 呼び出し手順ではループとの順序を固定できないため, 着陸を確認して再離陸した後の状態を直接作る.
+func TestRetakeoffSendsPendingNeutralFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+		c.rcMu.Lock()
+		c.lastRC = driver.RC{Z: 1}
+		c.rcMu.Unlock()
+		c.mu.Lock()
+		c.active, c.groundNeutral = true, true
+		c.mu.Unlock()
+		back := driver.RC{Z: -1}
+		if err := c.SendRC(back); err != nil {
+			t.Fatal(err)
+		}
+		checkCommands(t, d, "rc", 2)
+		if got := d.commands("rc"); got[0].rc != (driver.RC{}) || got[1].rc != back {
+			t.Fatalf("再離陸の後に送った RC は %v でした", got)
+		}
+	})
+}
+
+// TestGroundedLandAfterLinkClosedSendsNoRC は, 飛行を終えた後の地上で着陸を確認する際,
+// 最後に送った RC が 0 でなくても RC を送らないことを確かめる.
+func TestGroundedLandAfterLinkClosedSendsNoRC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDriver{land: noReply}
+		c := newTestController(d)
+		defer c.Stop()
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SendRC(driver.RC{Z: 1}); err != nil {
+			t.Fatal(err)
+		}
+		c.LinkClosed()
+		checkCommands(t, d, "rc", 1)
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * testResend)
+		checkCommands(t, d, "rc", 1)
+	})
+}
+
+// TestEmergencyDropsPendingNeutral は, 着陸の確認で予約した 0 の RC が送信前に緊急停止で取り消されることを確かめる.
+func TestEmergencyDropsPendingNeutral(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		d := &fakeDriver{land: noReply, sendRC: func() error { <-release; return nil }}
+		c := newTestController(d)
+		defer c.Stop()
+		defer unblock()
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c.SetRC(driver.RC{Z: 1}, time.Hour)
+		checkCommands(t, d, "rc", 1)
+		result := asyncLand(c, t.Context())
+		checkCommands(t, d, "land", 1)
+		observeGround(t, c)
+		if err := landResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Emergency(); err != nil {
+			t.Fatal(err)
+		}
+		unblock()
+		time.Sleep(2 * testResend)
+		checkCommands(t, d, "rc", 1)
 	})
 }
