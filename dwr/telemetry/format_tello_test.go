@@ -40,6 +40,11 @@ func TestConvertTello(t *testing.T) {
 			want:    &dronev1alpha1.Telemetry{HeightM: proto.Float64(0), BatteryPercent: proto.Uint32(0)},
 		},
 		{
+			name:    "地面までの距離を測れない",
+			payload: "tof:6553;h:1;bat:87;",
+			want:    &dronev1alpha1.Telemetry{HeightM: proto.Float64(0.01), BatteryPercent: proto.Uint32(87)},
+		},
+		{
 			name:    "姿勢と加速度は 3 つ揃った時だけ",
 			payload: "pitch:1;roll:2;agx:1.00;agz:-1000.00;vgx:1;vgy:2;",
 			want:    &dronev1alpha1.Telemetry{},

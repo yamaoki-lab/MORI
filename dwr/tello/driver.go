@@ -34,11 +34,14 @@ const cameraID = "front"
 const connectInterval = time.Second
 
 // linkTimeout は, 状態が届かなくなってから, つながりが途絶えたとみなすまでの時間. 状態は約 100 ms ごとに届く.
-const linkTimeout = time.Second
+const linkTimeout = 1024 * time.Millisecond
 
 var (
 	// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
 	ErrNotStarted = errors.New("tello: 機体とつながっていません")
+	// ErrNoRoute は, 機体へのネットワーク経路が無い時のエラー.
+	ErrNoRoute        = errors.New("tello: 機体へのネットワーク経路がありません")
+	errAlreadyStarted = errors.New("tello: 既に Start が呼ばれています")
 	// ErrBusy は, 前の命令の応答を待っている間に命令した時のエラー.
 	ErrBusy = errors.New("tello: 前の命令の応答を待っています")
 	// ErrSuperseded は, 応答を待っている間に, 着陸または緊急停止が割り込んだ時のエラー. 機体が命令を実行したかどうかは分からない.
@@ -114,21 +117,28 @@ func (d *Driver) Cameras() []driver.Camera {
 }
 
 // Start は, driver.Driver を実装する. 機体が応答するか, ctx が終わるまで試し続ける.
-// 状態と映像が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いたものを sink へ渡すことがある.
+// command に応答があれば成功とし, streamon はバックグラウンドで送り直す. 状態と映像が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いたものを sink へ渡すことがある.
 func (d *Driver) Start(ctx context.Context, sink driver.Sink) error {
 	l, err := d.open(sink)
 	if err != nil {
+		if sink != nil && !errors.Is(err, errAlreadyStarted) {
+			sink.Link(driver.LinkLost)
+		}
 		return err
 	}
 	if err := l.retry(ctx, "command", d.connectInterval); err != nil {
 		d.close(l)
 		return fmt.Errorf("tello: 機体とつながりませんでした: %w", err)
 	}
-	if err := l.retry(ctx, "streamon", d.connectInterval); err != nil {
-		d.close(l)
-		return fmt.Errorf("tello: 映像の送信を始められませんでした: %w", err)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	select {
+	case <-l.closed:
+		return ErrNotStarted
+	default:
+		close(l.ready)
+		return nil
 	}
-	return nil
 }
 
 func (d *Driver) open(sink driver.Sink) (*link, error) {
@@ -139,7 +149,7 @@ func (d *Driver) open(sink driver.Sink) (*link, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.link != nil {
-		return nil, errors.New("tello: 既に Start が呼ばれています")
+		return nil, errAlreadyStarted
 	}
 	conn, err := listen("コマンド", d.cfg.LocalAddr)
 	if err != nil {
@@ -159,6 +169,7 @@ func (d *Driver) open(sink driver.Sink) (*link, error) {
 	d.link = newLink(conn, remote.AddrPort())
 	d.link.receiveState(state, sink, d.linkTimeout)
 	d.link.receiveVideo(video, sink, d.cfg.VideoPacketSize)
+	go d.link.startVideo(sink, d.connectInterval)
 	return d.link, nil
 }
 
@@ -218,13 +229,14 @@ func (d *Driver) Land(ctx context.Context) error {
 
 func (d *Driver) request(ctx context.Context, cmd string, urgent bool) error {
 	l := d.current()
-	if l == nil {
+	if l == nil || !l.started() {
 		return ErrNotStarted
 	}
 	return l.request(ctx, cmd, urgent)
 }
 
 // Emergency は, driver.Driver を実装する. 応答を待っている命令があれば, 割り込んですぐに送る. 繰り返し呼ぶと, そのたびに送る.
+// 緊急停止への ok は, 次の応答待ち命令の応答として受け取られることがある.
 func (d *Driver) Emergency() error {
 	l := d.current()
 	if l == nil {
@@ -236,7 +248,7 @@ func (d *Driver) Emergency() error {
 // SendRC は, driver.Driver を実装する.
 func (d *Driver) SendRC(rc driver.RC) error {
 	l := d.current()
-	if l == nil {
+	if l == nil || !l.started() {
 		return ErrNotStarted
 	}
 	return l.send(rcCommand(rc))

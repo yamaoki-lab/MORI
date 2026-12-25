@@ -25,9 +25,9 @@ type Driver interface {
 	// Start が失敗した後や, 2 回目以降に呼んでもよい.
 	Stop() error
 
-	// Takeoff は, 離陸を命じ, 機体が受け付けたら戻る.
+	// Takeoff は, 離陸を命じる. 機体が動作を終えるまで応答を待つことがある.
 	Takeoff(ctx context.Context) error
-	// Land は, 着陸を命じ, 機体が受け付けたら戻る. 応答を待つ他の命令の後ろには並ばない.
+	// Land は, 着陸を命じる. 機体が動作を終えるまで応答を待つことがあるが, 他の命令の後ろには並ばない.
 	Land(ctx context.Context) error
 	// Emergency は, モーターを即座に止める. 応答を待つ他の命令の後ろには並ばない.
 	Emergency() error
@@ -36,7 +36,8 @@ type Driver interface {
 }
 
 // Sink は, ドライバから映像, テレメトリ, およびつながりの状態を受け取る. サービスが実装する.
-// ドライバは受信の goroutine から呼ぶので, どのメソッドも待たずにすぐ戻る. 並行して呼ばれてもよい.
+// ドライバは受信などの goroutine から呼ぶので, どのメソッドも待たずにすぐ戻る. 並行して呼ばれてもよい.
+// Stop や応答を待つ命令は, Sink の中から直接呼ばず, 別の goroutine から呼ぶ.
 type Sink interface {
 	// VideoAccessUnit は, ID が camera のカメラ映像の 1 フレームを受け取る. au.Data は, 呼び出しの後に書き換えない.
 	VideoAccessUnit(camera string, au AccessUnit)
@@ -45,6 +46,13 @@ type Sink interface {
 	Telemetry(t *dronev1alpha1.RawTelemetry)
 	// Link は, 機体とのつながりの状態が変わった時に呼ばれる.
 	Link(state LinkState)
+}
+
+// VideoStatusSink は, 映像の送信開始に関する状態も受け取る Sink の任意の拡張.
+// VideoReady は, 映像の送信開始に機体が応答したかを知らせる. 実際の映像の受信は VideoAccessUnit で分かる.
+// Sink と同じく, 待たずにすぐ戻る必要がある.
+type VideoStatusSink interface {
+	VideoReady(camera string, ready bool)
 }
 
 // Camera は, 機体のカメラ 1 本.
