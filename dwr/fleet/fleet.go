@@ -31,6 +31,10 @@ const (
 	connected  = pb.ConnectionState_CONNECTION_STATE_CONNECTED
 	lost       = pb.ConnectionState_CONNECTION_STATE_LOST
 	grounded   = pb.FlightState_FLIGHT_STATE_GROUNDED
+	takingOff  = pb.FlightState_FLIGHT_STATE_TAKING_OFF
+	flying     = pb.FlightState_FLIGHT_STATE_FLYING
+	landing    = pb.FlightState_FLIGHT_STATE_LANDING
+	stopped    = pb.FlightState_FLIGHT_STATE_STOPPED
 )
 
 // Options は, Fleet の設定. SinkFor は D1 で個々の機体のサンプルを受け渡すための任意の関数.
@@ -61,6 +65,10 @@ type aircraft struct {
 	cancel                                context.CancelFunc
 	done, wake                            chan struct{}
 	closing, sdkReady, linkUp, restarting bool
+	leaseWake                             chan struct{}
+	leaseExpires                          time.Time
+	pending                               *leaseRequest
+	normal, override                      rcSlot
 	reconnectAt                           time.Time
 	sink                                  driver.Sink // 接続 goroutine が初期化した後は変更しない.
 }
@@ -93,7 +101,7 @@ func (f *Fleet) newAircraft(id, name string, seq uint64, d driver.Driver, cfg *p
 		path := base + "/camera/" + c.ID
 		state.Cameras = append(state.Cameras, &pb.Camera{Id: c.ID, Codec: c.Codec, FramesPath: path + "/frames", WhepPath: path + "/whep"})
 	}
-	return &aircraft{fleet: f, state: state, sequence: seq, driver: d, control: control.New(d, nil), ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	return &aircraft{fleet: f, state: state, sequence: seq, driver: d, control: control.New(d, nil), ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), leaseWake: make(chan struct{}, 1)}
 }
 
 // CreateDrone は, 機体を追加して接続を開始する. 接続の完了は待たない.

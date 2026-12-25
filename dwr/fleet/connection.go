@@ -15,6 +15,9 @@ const reconnectDelay = 4096 * time.Millisecond
 func (e *aircraft) run() {
 	defer close(e.done)
 	defer e.control.Stop()
+	leaseDone := make(chan struct{})
+	go func() { defer close(leaseDone); e.runLease() }()
+	defer func() { <-leaseDone }()
 	f := e.fleet
 	if f.options.SinkFor != nil {
 		e.sink = f.options.SinkFor(e.state.Id, e.state.GenerationId)
