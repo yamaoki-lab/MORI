@@ -144,7 +144,8 @@ type FlightState int32
 const (
 	// FLIGHT_STATE_UNSPECIFIED は使用しない.
 	FlightState_FLIGHT_STATE_UNSPECIFIED FlightState = 0
-	// FLIGHT_STATE_GROUNDED は, ドローンが地上にあることを意味する. dwr は RC を送信しない.
+	// FLIGHT_STATE_GROUNDED は, dwr がドローンを地上にあるものとして扱う状態である. dwr は RC を送信しない.
+	// テレメトリで着陸を確認した時, またはドライバが機体との制御の終了を知らせた時にこの状態に戻る.
 	FlightState_FLIGHT_STATE_GROUNDED FlightState = 1
 	// FLIGHT_STATE_TAKING_OFF は, 離陸を受け付け, 応答待ちの終了とテレメトリによる離床の確認を待っている状態である.
 	// dwr はこの間も RC を送信する.

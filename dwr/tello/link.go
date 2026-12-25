@@ -16,13 +16,14 @@ import (
 
 // link は, Start から Stop までの, 機体との通信.
 type link struct {
-	conn      *net.UDPConn
-	remote    netip.AddrPort
-	closed    chan struct{} // close で閉じる.
-	done      chan struct{} // 応答を受信する goroutine が終わると閉じる.
-	once      sync.Once
-	ready     chan struct{} // command に ok が返った時に閉じる.
-	videoDone chan struct{} // streamon の再送処理の終了時に閉じる.
+	conn        *net.UDPConn
+	remote      netip.AddrPort
+	closed      chan struct{} // close で閉じる.
+	controlDone chan struct{} // LinkClosed を知らせる前に閉じる.
+	done        chan struct{} // 応答を受信する goroutine が終わると閉じる.
+	once        sync.Once
+	ready       chan struct{} // command に ok が返った時に閉じる.
+	videoDone   chan struct{} // streamon の再送処理の終了時に閉じる.
 
 	// receivers は, 応答の他に機体から届くものを受け取る処理. newLink の直後にだけ足す.
 	receivers []*receiver
@@ -40,7 +41,7 @@ type call struct {
 
 func newLink(conn *net.UDPConn, remote netip.AddrPort) *link {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
-	l := &link{conn: conn, remote: remote, closed: make(chan struct{}), done: make(chan struct{}), ready: make(chan struct{}), videoDone: make(chan struct{})}
+	l := &link{conn: conn, remote: remote, closed: make(chan struct{}), controlDone: make(chan struct{}), done: make(chan struct{}), ready: make(chan struct{}), videoDone: make(chan struct{})}
 	go l.receive()
 	return l
 }
@@ -145,6 +146,8 @@ func (l *link) request(ctx context.Context, cmd string, urgent bool) error {
 		return ErrSuperseded
 	case <-l.closed:
 		return ErrNotStarted
+	case <-l.controlDone:
+		return ErrNotStarted
 	case <-ctx.Done():
 		return fmt.Errorf("tello: %s の応答がありません: %w", cmd, ctx.Err())
 	}
@@ -175,6 +178,11 @@ func (l *link) finish(c *call) {
 }
 
 func (l *link) send(cmd string) error {
+	select {
+	case <-l.controlDone:
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrNotStarted)
+	default:
+	}
 	_, err := l.conn.WriteToUDPAddrPort([]byte(cmd), l.remote)
 	if errors.Is(err, net.ErrClosed) {
 		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrNotStarted)

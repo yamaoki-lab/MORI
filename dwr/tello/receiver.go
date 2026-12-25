@@ -56,25 +56,32 @@ func (r *receiver) read() ([]byte, error) {
 	}
 }
 
-// receiveState は, conn に届く状態を sink へ渡し始める. 状態が timeout の間届かなければ, つながりが途絶えたことを知らせる.
+// receiveState は, conn に届く状態を sink へ渡す. 状態が timeout の間届かなければ LinkLost を知らせる.
+// 復帰せず closeAfter が経過したら LinkClosed を知らせ, この通信では操作の受付を再開しない.
 // 知らせる順番が入れ替わらないように, 途絶えたかどうかの判定も受信 goroutine で行う.
-func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout time.Duration) {
+func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout, closeAfter time.Duration) {
 	l.startReceiver(conn, func(r *receiver) {
 		if sink == nil {
 			return
 		}
+		var status driver.LinkState
 		defer func() {
-			if !l.started() {
+			if !l.started() && status != driver.LinkLost && status != driver.LinkClosed {
 				sink.Link(driver.LinkLost)
 			}
 		}()
-		up := false
 		for {
 			state, err := r.read()
 			if errors.Is(err, os.ErrDeadlineExceeded) {
-				up = false
-				conn.SetReadDeadline(time.Time{}) // 次の状態が届くまで待ち続ける.
-				sink.Link(driver.LinkLost)
+				if status == driver.LinkLost {
+					status = driver.LinkClosed
+					close(l.controlDone)
+					sink.Link(status)
+					return
+				}
+				status = driver.LinkLost
+				conn.SetReadDeadline(time.Now().Add(closeAfter))
+				sink.Link(status)
 				continue
 			}
 			if err != nil {
@@ -82,9 +89,9 @@ func (l *link) receiveState(conn *net.UDPConn, sink driver.Sink, timeout time.Du
 			}
 			at := monotime.Now()
 			conn.SetReadDeadline(time.Now().Add(timeout))
-			if !up {
-				up = true
-				sink.Link(driver.LinkUp)
+			if status != driver.LinkUp {
+				status = driver.LinkUp
+				sink.Link(status)
 			}
 			sink.Telemetry(telemetry.Raw(telemetry.FormatTello, at, bytes.Clone(state)))
 		}

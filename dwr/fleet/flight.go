@@ -94,6 +94,9 @@ func (f *Fleet) Land(id string) error {
 
 // beginLand は, fleet.mu を保持して呼ぶ. ドライバの応答は待たない.
 func (e *aircraft) beginLand() error {
+	if e.linkClosed {
+		return ErrNotConnected
+	}
 	if e.state.FlightState == landing {
 		return nil
 	}
@@ -125,6 +128,10 @@ func (f *Fleet) Emergency(id string) error {
 	if err != nil {
 		f.mu.Unlock()
 		return err
+	}
+	if e.linkClosed {
+		f.mu.Unlock()
+		return ErrNotConnected
 	}
 	epoch := e.flightEpoch + 1
 	result, err := e.control.BeginEmergencyReporting(e.reportCommandFailures(pb.Command_COMMAND_EMERGENCY, epoch))
@@ -186,7 +193,7 @@ func (e *aircraft) observeTelemetry(t *pb.Telemetry) {
 	f := e.fleet
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if e.closing || e.restarting {
+	if e.closing || e.restarting || e.linkClosed {
 		return
 	}
 	e.control.ObserveTelemetry(t)
