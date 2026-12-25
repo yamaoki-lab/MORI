@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yamaoki-lab/MORI/dwr/control"
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	pb "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
@@ -224,6 +225,9 @@ func TestSafetyCommandFailures(t *testing.T) {
 			t.Fatalf("緊急停止の結果は %v でした", err)
 		}
 		requireFailure(t, get(t, f, id).LastCommandFailure, pb.Command_COMMAND_EMERGENCY, firstError, started)
+		if err := f.Land(id); !errors.Is(err, control.ErrBusy) {
+			t.Fatalf("緊急停止の再送中に fleet へ着陸を要求した結果は %v でした", err)
+		}
 		time.Sleep(256 * time.Millisecond)
 		synctest.Wait()
 		requireFailure(t, get(t, f, id).LastCommandFailure, pb.Command_COMMAND_EMERGENCY, retryError, started)
