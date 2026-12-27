@@ -1,0 +1,182 @@
+syntax = "proto3";
+
+package dwr.drone.v1alpha1;
+
+import "dwr/drone/v1alpha1/drone_service.proto";
+import "dwr/drone/v1alpha1/telemetry.proto";
+
+option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dronev1alpha1";
+
+// ClientMessage はクライアントから dwr への WebSocket メッセージ 1 件である.
+// dwr はすべてのドローンで 1 本の WebSocket を共有する. ブラウザページはこれを 1 度だけ開いて共有する.
+//
+// テキストメッセージにはこのメッセージの JSON 形式が, バイナリメッセージにはその Protobuf バイナリ形式が入る.
+// dwr はいつでも両方を受け入れ, クライアントが最初に送ったメッセージの形式で応答する.
+// dwr はメッセージをパースできないときに接続を閉じる.
+//
+// 接続を閉じてもリースは解放されない. RC とリースは自動的に期限切れになるため,
+// 期限内に再接続したクライアントは同じ lease_id で続行する.
+message ClientMessage {
+  // message は内容である.
+  oneof message {
+    // subscription はクライアントが受け取る内容を置き換える.
+    Subscription subscription = 1;
+    // rc_input はリースの保持者としてドローンを操縦する.
+    RcInput rc_input = 2;
+    // lease_keep_alive は保持者が RC を送らない間にリースを維持する.
+    LeaseKeepAlive lease_keep_alive = 3;
+    // rc_override は衝突を避けるために一時的に保持者の RC を置き換える.
+    RcOverride rc_override = 4;
+    // estimator_report は姿勢推定器の結果または状態である.
+    EstimatorReport estimator_report = 5;
+  }
+}
+
+// ServerMessage は dwr からクライアントへの WebSocket メッセージ 1 件である.
+message ServerMessage {
+  // message は内容である.
+  oneof message {
+    // drones は WatchDrones が送るものと同じメッセージであり, スナップショットから始まる.
+    // クライアントの読み取りが遅すぎるとき, dwr はキューに入った変更を破棄して新しいスナップショットを送る.
+    WatchDronesResponse drones = 1;
+    // telemetry は購読中のドローンのサンプル 1 件である. クライアントの読み取りが遅すぎるとき, dwr は最新のサンプルだけを送る.
+    DroneTelemetry telemetry = 2;
+    // input_rejected は dwr がこのクライアントの入力を使用しなかったことを伝える.
+    InputRejected input_rejected = 3;
+  }
+}
+
+// Subscription はクライアントが受け取りたいすべての内容である. 送るたびに前のものを置き換える.
+// Subscription を送らないクライアントは InputRejected だけを受け取る.
+message Subscription {
+  // drones はドローン一覧とその変更を要求する.
+  bool drones = 1;
+  // telemetry_drone_ids はクライアントがテレメトリを欲しいドローンの ID である. 実行中のドローンに対応しない ID からは何も送られない.
+  repeated string telemetry_drone_ids = 2;
+}
+
+// DroneTelemetry はテレメトリのサンプル 1 件とそれが属するドローンである.
+message DroneTelemetry {
+  // drone_id はドローンである.
+  string drone_id = 1;
+  // telemetry はサンプルである.
+  Telemetry telemetry = 2;
+}
+
+// Rc は標準の機体座標軸 (右手系, +X が左, +Y が上, +Z が前) における制御入力である.
+// 各値は -1 から 1 であり, 0 は入力なしを意味する. dwr は範囲外の値をクランプする.
+message Rc {
+  // x は左 (正) または右に移動する.
+  double x = 1;
+  // y は上 (正) または下に移動する.
+  double y = 2;
+  // z は前 (正) または後ろに移動する.
+  double z = 3;
+  // yaw は +Y 軸まわりに回転する. 正は上から見て反時計回り (左旋回) である.
+  double yaw = 4;
+}
+
+// RcInput はリースの保持者の RC である. リースも維持する.
+// dwr が受信してから 512 ms 後に期限切れになり, その後ドローンはホバリングする. ドローンが地上にある間, dwr は RC を無視する.
+message RcInput {
+  // drone_id は対象のドローンである.
+  string drone_id = 1;
+  // lease_id は送信者のリースである.
+  string lease_id = 2;
+  // rc は制御入力である.
+  Rc rc = 3;
+}
+
+// LeaseKeepAlive は RC を送らずにリースを維持する. dwr は最後の RcInput または LeaseKeepAlive から 4096 ms 後にリースを解放する.
+// ドローンを飛ばすプログラムが停止したときにリースが終了するよう, そのプログラムから約 1 秒ごとに送ること.
+message LeaseKeepAlive {
+  // drone_id は対象のドローンである.
+  string drone_id = 1;
+  // lease_id は送信者のリースである.
+  string lease_id = 2;
+}
+
+// RcOverride は衝突を避けるために保持者の RC を置き換える. リースは不要であり, 保持者はリースを保持し続ける.
+// dwr が受信してから 512 ms 後に期限切れになり, その後保持者の RC が再び適用される.
+message RcOverride {
+  // drone_id は対象のドローンである.
+  string drone_id = 1;
+  // rc は制御入力である.
+  Rc rc = 2;
+}
+
+// EstimatorReport は姿勢推定器の状態と, 存在する場合はその姿勢である.
+// 推定器は処理したフレームごとにこれを送り, フレームを処理していない間も状態が変わったときに送る.
+message EstimatorReport {
+  // drone_id はカメラを搭載しているドローンである.
+  string drone_id = 1;
+  // source はドローン内で推定器を識別する.
+  string source = 2;
+  // tracking_state は現在の状態である.
+  TrackingState tracking_state = 3;
+  // map_revision_id は推定器が読み込んでいるマップである. 読み込む前は空になる.
+  string map_revision_id = 4;
+  // generation_id は推定器が受け取るフレームの Drone.generation_id である. フレームストリームはそのレスポンスヘッダでこれを返す.
+  // 世代ごとに frame_seq が最初から数え直されるため, dwr は古い世代のレポートを拒否する.
+  string generation_id = 5;
+  // camera_id はフレームの送信元のカメラである.
+  string camera_id = 6;
+  // frame_seq はこのレポートの元になったフレームである. フレームに関するレポートでない場合は未設定とする.
+  optional uint64 frame_seq = 7;
+  // camera_pose はドローン本体ではなくカメラの姿勢であり, 補正適用後のマップ空間における姿勢である.
+  // 推定器に有効な姿勢がない場合は未設定とする.
+  Pose camera_pose = 8;
+  // confidence は 0 から 1 の値である. 推定器が計算しない場合は未設定とする.
+  optional double confidence = 9;
+}
+
+// Pose は +Y が上を向く右手系空間における位置と姿勢である.
+message Pose {
+  // position はメートル単位である.
+  Vector3 position = 1;
+  // orientation はベクトルを物体の座標軸 (+X が左, +Y が上, +Z が前) から空間の座標軸へ回転させる.
+  Quaternion orientation = 2;
+}
+
+// InputRejected は dwr が入力を使用しなかったことを伝える.
+// ドローンと入力ごとに, dwr は最初の入力が拒否されたときと理由が変わったときにこれを送り, 入力のたびには送らない.
+message InputRejected {
+  // drone_id はその入力のドローンである.
+  string drone_id = 1;
+  // input は入力の種類である.
+  InputKind input = 2;
+  // reason は dwr がそれを使用しなかった理由である.
+  RejectReason reason = 3;
+  // message は人間向けに理由を説明する.
+  string message = 4;
+}
+
+// InputKind はクライアントが送る入力の種類である.
+enum InputKind {
+  // INPUT_KIND_UNSPECIFIED はこの dwr が知らないメッセージである.
+  INPUT_KIND_UNSPECIFIED = 0;
+  // INPUT_KIND_RC_INPUT は RcInput である.
+  INPUT_KIND_RC_INPUT = 1;
+  // INPUT_KIND_LEASE_KEEP_ALIVE は LeaseKeepAlive である.
+  INPUT_KIND_LEASE_KEEP_ALIVE = 2;
+  // INPUT_KIND_RC_OVERRIDE は RcOverride である.
+  INPUT_KIND_RC_OVERRIDE = 3;
+  // INPUT_KIND_ESTIMATOR_REPORT は EstimatorReport である.
+  INPUT_KIND_ESTIMATOR_REPORT = 4;
+}
+
+// RejectReason は dwr が入力を使用しなかった理由である.
+enum RejectReason {
+  // REJECT_REASON_UNSPECIFIED は使用されない.
+  REJECT_REASON_UNSPECIFIED = 0;
+  // REJECT_REASON_INVALID は必須フィールドが欠けているか無効な値を持っていることを意味する.
+  REJECT_REASON_INVALID = 1;
+  // REJECT_REASON_DRONE_NOT_FOUND はその ID を持つ実行中のドローンが存在しないか, dwr がそれを削除中または再設定中であることを意味する.
+  REJECT_REASON_DRONE_NOT_FOUND = 2;
+  // REJECT_REASON_LEASE_NOT_HELD は lease_id が現在のリースではないことを意味する. 期限切れになったか奪われた可能性がある.
+  REJECT_REASON_LEASE_NOT_HELD = 3;
+  // REJECT_REASON_NOT_FLYING は現在の飛行状態ではドローンがオーバーライドを受け入れないことを意味する.
+  REJECT_REASON_NOT_FLYING = 4;
+  // REJECT_REASON_OLD_GENERATION は generation_id がそのドローンの現在の世代ではないことを意味する.
+  REJECT_REASON_OLD_GENERATION = 5;
+}
