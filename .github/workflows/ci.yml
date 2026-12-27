@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  checks: read
 
 # 同じ PR に続けて push したら, 古い方の実行は止める.
 concurrency:
@@ -24,8 +25,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # スタックの下位のプルリクエストがマージされると, GitHub はその上のプルリクエストをファイルを変更せずにリベースする.
+      # このステップが失敗すると, 出力は空のままとなり, 下のすべてのステップが実行される.
+      - name: 直前の head と比較する
+        id: unchanged
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/workflows/unchanged.py
       # 新しい方 (dwr) の Go を入れる. supervisor もこの Go で確かめる.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.unchanged.outputs.skip != 'true'
         with:
           go-version-file: dwr/go.mod # yamaoki-lint:ignore
           # supervisor には依存が無く go.sum も無いので, dwr の go.sum だけをキャッシュキーに入れる.
@@ -33,6 +43,7 @@ jobs:
             dwr/go.sum
             dwr/tools/go.sum
       - name: gofmt
+        if: steps.unchanged.outputs.skip != 'true'
         run: |
           unformatted=$(gofmt -l supervisor dwr)
           if [ -n "$unformatted" ]; then
@@ -42,24 +53,30 @@ jobs:
           fi
 
       - name: supervisor go vet
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: supervisor
         run: go vet ./...
       - name: supervisor go vet (darwin)
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: supervisor
         run: GOOS=darwin go vet ./...
       - name: supervisor go test
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: supervisor
         run: go test -race ./...
 
       # buf は tools/go.mod で固定したものを使う. 手元と同じものが走る.
       - name: dwr buf lint
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: go tool -modfile=tools/go.mod buf lint
       - name: dwr buf format
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: go tool -modfile=tools/go.mod buf format -d --exit-code
       # Go の生成物はリポジトリに置いているので, 生成し直して .proto と食い違っていないかを確かめる.
       - name: dwr buf generate
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: |
           go tool -modfile=tools/go.mod buf generate
@@ -71,13 +88,16 @@ jobs:
             exit 1
           fi
       - name: dwr go vet
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: go vet ./...
       - name: dwr go vet (windows, darwin)
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: |
           GOOS=windows go vet ./...
           GOOS=darwin go vet ./...
       - name: dwr go test
+        if: steps.unchanged.outputs.skip != 'true'
         working-directory: dwr
         run: go test -race ./...
