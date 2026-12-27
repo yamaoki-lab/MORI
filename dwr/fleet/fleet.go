@@ -98,7 +98,7 @@ func (f *Fleet) newAircraft(id, name string, seq uint64, d driver.Driver, cfg *p
 	ctx, cancel := context.WithCancel(context.Background())
 	base := strings.TrimRight(f.options.Prefix, "/") + "/drones/" + id
 	state := &pb.Drone{Id: id, GenerationId: newUUID(), DisplayName: name, Config: cfg, ConnectionState: connecting, FlightState: grounded,
-		Endpoints:  &pb.Endpoints{TelemetryPath: base + "/telemetry", ControlPath: base + "/control"},
+		Endpoints:  &pb.Endpoints{TelemetryPath: base + "/telemetry"},
 		LocalFrame: &pb.LocalFrame{HorizontalReference: "初期の機首方位"},
 	}
 	if driverID(cfg) == "tello" {

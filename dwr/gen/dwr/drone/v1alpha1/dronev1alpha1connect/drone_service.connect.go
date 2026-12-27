@@ -72,6 +72,9 @@ const (
 	DroneServiceAnswerLeaseRequestProcedure = "/dwr.drone.v1alpha1.DroneService/AnswerLeaseRequest"
 	// DroneServicePreloadMapProcedure is the fully-qualified name of the DroneService's PreloadMap RPC.
 	DroneServicePreloadMapProcedure = "/dwr.drone.v1alpha1.DroneService/PreloadMap"
+	// DroneServiceGetServiceInfoProcedure is the fully-qualified name of the DroneService's
+	// GetServiceInfo RPC.
+	DroneServiceGetServiceInfoProcedure = "/dwr.drone.v1alpha1.DroneService/GetServiceInfo"
 	// DroneServiceGetClockProcedure is the fully-qualified name of the DroneService's GetClock RPC.
 	DroneServiceGetClockProcedure = "/dwr.drone.v1alpha1.DroneService/GetClock"
 )
@@ -129,6 +132,8 @@ type DroneServiceClient interface {
 	// PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
 	// ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
 	PreloadMap(context.Context, *connect.Request[v1alpha1.PreloadMapRequest]) (*connect.Response[v1alpha1.PreloadMapResponse], error)
+	// GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
+	GetServiceInfo(context.Context, *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error)
 	// GetClock は同時に読み取った dwr の単調増加クロックと壁時計を返す.
 	GetClock(context.Context, *connect.Request[v1alpha1.GetClockRequest]) (*connect.Response[v1alpha1.GetClockResponse], error)
 }
@@ -238,6 +243,13 @@ func NewDroneServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(droneServiceMethods.ByName("PreloadMap")),
 			connect.WithClientOptions(opts...),
 		),
+		getServiceInfo: connect.NewClient[v1alpha1.GetServiceInfoRequest, v1alpha1.GetServiceInfoResponse](
+			httpClient,
+			baseURL+DroneServiceGetServiceInfoProcedure,
+			connect.WithSchema(droneServiceMethods.ByName("GetServiceInfo")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
 		getClock: connect.NewClient[v1alpha1.GetClockRequest, v1alpha1.GetClockResponse](
 			httpClient,
 			baseURL+DroneServiceGetClockProcedure,
@@ -265,6 +277,7 @@ type droneServiceClient struct {
 	setLeasePolicy     *connect.Client[v1alpha1.SetLeasePolicyRequest, v1alpha1.SetLeasePolicyResponse]
 	answerLeaseRequest *connect.Client[v1alpha1.AnswerLeaseRequestRequest, v1alpha1.AnswerLeaseRequestResponse]
 	preloadMap         *connect.Client[v1alpha1.PreloadMapRequest, v1alpha1.PreloadMapResponse]
+	getServiceInfo     *connect.Client[v1alpha1.GetServiceInfoRequest, v1alpha1.GetServiceInfoResponse]
 	getClock           *connect.Client[v1alpha1.GetClockRequest, v1alpha1.GetClockResponse]
 }
 
@@ -343,6 +356,11 @@ func (c *droneServiceClient) PreloadMap(ctx context.Context, req *connect.Reques
 	return c.preloadMap.CallUnary(ctx, req)
 }
 
+// GetServiceInfo calls dwr.drone.v1alpha1.DroneService.GetServiceInfo.
+func (c *droneServiceClient) GetServiceInfo(ctx context.Context, req *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error) {
+	return c.getServiceInfo.CallUnary(ctx, req)
+}
+
 // GetClock calls dwr.drone.v1alpha1.DroneService.GetClock.
 func (c *droneServiceClient) GetClock(ctx context.Context, req *connect.Request[v1alpha1.GetClockRequest]) (*connect.Response[v1alpha1.GetClockResponse], error) {
 	return c.getClock.CallUnary(ctx, req)
@@ -401,6 +419,8 @@ type DroneServiceHandler interface {
 	// PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
 	// ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
 	PreloadMap(context.Context, *connect.Request[v1alpha1.PreloadMapRequest]) (*connect.Response[v1alpha1.PreloadMapResponse], error)
+	// GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
+	GetServiceInfo(context.Context, *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error)
 	// GetClock は同時に読み取った dwr の単調増加クロックと壁時計を返す.
 	GetClock(context.Context, *connect.Request[v1alpha1.GetClockRequest]) (*connect.Response[v1alpha1.GetClockResponse], error)
 }
@@ -506,6 +526,13 @@ func NewDroneServiceHandler(svc DroneServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(droneServiceMethods.ByName("PreloadMap")),
 		connect.WithHandlerOptions(opts...),
 	)
+	droneServiceGetServiceInfoHandler := connect.NewUnaryHandler(
+		DroneServiceGetServiceInfoProcedure,
+		svc.GetServiceInfo,
+		connect.WithSchema(droneServiceMethods.ByName("GetServiceInfo")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
 	droneServiceGetClockHandler := connect.NewUnaryHandler(
 		DroneServiceGetClockProcedure,
 		svc.GetClock,
@@ -545,6 +572,8 @@ func NewDroneServiceHandler(svc DroneServiceHandler, opts ...connect.HandlerOpti
 			droneServiceAnswerLeaseRequestHandler.ServeHTTP(w, r)
 		case DroneServicePreloadMapProcedure:
 			droneServicePreloadMapHandler.ServeHTTP(w, r)
+		case DroneServiceGetServiceInfoProcedure:
+			droneServiceGetServiceInfoHandler.ServeHTTP(w, r)
 		case DroneServiceGetClockProcedure:
 			droneServiceGetClockHandler.ServeHTTP(w, r)
 		default:
@@ -614,6 +643,10 @@ func (UnimplementedDroneServiceHandler) AnswerLeaseRequest(context.Context, *con
 
 func (UnimplementedDroneServiceHandler) PreloadMap(context.Context, *connect.Request[v1alpha1.PreloadMapRequest]) (*connect.Response[v1alpha1.PreloadMapResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("dwr.drone.v1alpha1.DroneService.PreloadMap is not implemented"))
+}
+
+func (UnimplementedDroneServiceHandler) GetServiceInfo(context.Context, *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("dwr.drone.v1alpha1.DroneService.GetServiceInfo is not implemented"))
 }
 
 func (UnimplementedDroneServiceHandler) GetClock(context.Context, *connect.Request[v1alpha1.GetClockRequest]) (*connect.Response[v1alpha1.GetClockResponse], error) {

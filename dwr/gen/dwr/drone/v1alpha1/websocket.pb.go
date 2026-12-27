@@ -148,7 +148,7 @@ func (RejectReason) EnumDescriptor() ([]byte, []int) {
 }
 
 // ClientMessage はクライアントから dwr への WebSocket メッセージ 1 件である.
-// dwr はすべてのドローンで 1 本の WebSocket を共有する. ブラウザページはこれを 1 度だけ開いて共有する.
+// dwr はすべてのドローンで 1 本の WebSocket を共有し, GetServiceInfo がそのパスを返す. ブラウザページはこれを 1 度だけ開いて共有する.
 //
 // テキストメッセージにはこのメッセージの JSON 形式が, バイナリメッセージにはその Protobuf バイナリ形式が入る.
 // dwr はいつでも両方を受け入れ, クライアントが最初に送ったメッセージの形式で応答する.
