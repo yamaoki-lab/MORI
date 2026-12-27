@@ -361,6 +361,8 @@ type Drone struct {
 	// map_revision_id は最後の PreloadMap の地図リビジョンである. 最初の PreloadMap より前は空である.
 	MapRevisionId string `protobuf:"bytes,13,opt,name=map_revision_id,json=mapRevisionId,proto3" json:"map_revision_id,omitempty"`
 	// estimators はドローンに接続されている姿勢推定器の一覧である.
+	// generation_id が変わると空になり, 各推定器は新しい世代の最初のレポートで戻る.
+	// そのレポートにはフレームは不要である. dwr は離陸前に推定器を確認しないため, ドローンは推定器なしでも飛行できる.
 	Estimators []*Estimator `protobuf:"bytes,14,rep,name=estimators,proto3" json:"estimators,omitempty"`
 	// last_command_failure は, 最後に失敗した離陸, 着陸, または緊急停止である. 成功した時は消えない.
 	LastCommandFailure *CommandFailure `protobuf:"bytes,15,opt,name=last_command_failure,json=lastCommandFailure,proto3" json:"last_command_failure,omitempty"`
@@ -887,6 +889,8 @@ type Estimator struct {
 	TrackingState TrackingState `protobuf:"varint,2,opt,name=tracking_state,json=trackingState,proto3,enum=dwr.drone.v1alpha1.TrackingState" json:"tracking_state,omitempty"`
 	// map_revision_id は推定器が読み込み済みと報告した地図である. 読み込む前は空である.
 	MapRevisionId string `protobuf:"bytes,3,opt,name=map_revision_id,json=mapRevisionId,proto3" json:"map_revision_id,omitempty"`
+	// display_name は人間向けの名前である. 空の場合, クライアントは source を表示する.
+	DisplayName   string `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -938,6 +942,13 @@ func (x *Estimator) GetTrackingState() TrackingState {
 func (x *Estimator) GetMapRevisionId() string {
 	if x != nil {
 		return x.MapRevisionId
+	}
+	return ""
+}
+
+func (x *Estimator) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
 	}
 	return ""
 }
@@ -3024,11 +3035,12 @@ const file_dwr_drone_v1alpha1_drone_service_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12%\n" +
 	"\x0erequester_name\x18\x02 \x01(\tR\rrequesterName\x12$\n" +
-	"\x0eexpire_mono_ns\x18\x03 \x01(\x03R\fexpireMonoNs\"\x95\x01\n" +
+	"\x0eexpire_mono_ns\x18\x03 \x01(\x03R\fexpireMonoNs\"\xb8\x01\n" +
 	"\tEstimator\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12H\n" +
 	"\x0etracking_state\x18\x02 \x01(\x0e2!.dwr.drone.v1alpha1.TrackingStateR\rtrackingState\x12&\n" +
-	"\x0fmap_revision_id\x18\x03 \x01(\tR\rmapRevisionId\"\x8f\x01\n" +
+	"\x0fmap_revision_id\x18\x03 \x01(\tR\rmapRevisionId\x12!\n" +
+	"\fdisplay_name\x18\x04 \x01(\tR\vdisplayName\"\x8f\x01\n" +
 	"\vDroneConfig\x127\n" +
 	"\x05tello\x18\x01 \x01(\v2\x1f.dwr.drone.v1alpha1.TelloConfigH\x00R\x05tello\x12=\n" +
 	"\avirtual\x18\x02 \x01(\v2!.dwr.drone.v1alpha1.VirtualConfigH\x00R\avirtualB\b\n" +

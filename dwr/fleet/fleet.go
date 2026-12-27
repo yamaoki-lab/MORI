@@ -78,6 +78,7 @@ type aircraft struct {
 	takeoffFinished, airborneObserved     bool
 	stoppedCheck                          func(*pb.Telemetry) bool
 	operations                            sync.WaitGroup
+	estimators                            []estimator // source 順.
 	sink                                  driver.Sink // 接続 goroutine が初期化した後は変更しない.
 }
 
