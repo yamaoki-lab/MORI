@@ -43,7 +43,8 @@ const linkCloseTimeout = 16384 * time.Millisecond
 var (
 	// ErrNotStarted は, 機体とつながっていない状態で命令した時のエラー.
 	ErrNotStarted = errors.New("tello: 機体とつながっていません")
-	// ErrNoRoute は, 機体へのネットワーク経路が無い時のエラー.
+	// ErrNoRoute は, 機体への経路がないことを OS が報告した時のエラー.
+	// 既定の経路があると, 機体の Wi-Fi に未接続でも返らないことがある.
 	ErrNoRoute        = errors.New("tello: 機体へのネットワーク経路がありません")
 	errAlreadyStarted = errors.New("tello: 既に Start が呼ばれています")
 	// ErrBusy は, 前の命令の応答を待っている間に命令した時のエラー.
@@ -122,6 +123,8 @@ func (d *Driver) Cameras() []driver.Camera {
 }
 
 // Start は, driver.Driver を実装する. 機体が応答するか, ctx が終わるまで試し続ける.
+// 経路が無ければすぐ ErrNoRoute を返す. Wi-Fi の再接続中に失敗した場合, 呼び出し側で再試行する.
+// 既定の経路が使われることがあるため, ErrNoRoute が返らなくても機体の Wi-Fi への接続は確認できない.
 // command に応答があれば成功とし, streamon はバックグラウンドで送り直す. 状態と映像が届くのは待たない. 機体が応答する前や, Start が失敗して戻るまでの間にも, 届いたものを sink へ渡すことがある.
 func (d *Driver) Start(ctx context.Context, sink driver.Sink) error {
 	l, err := d.open(sink)

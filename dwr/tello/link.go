@@ -191,7 +191,9 @@ func (l *link) send(cmd string) error {
 }
 
 func sendError(cmd string, err error) error {
-	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+	// Windows の UDP は, Go の POSIX 互換値と異なる Winsock の値を返す.
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.Errno(10051)) || errors.Is(err, syscall.Errno(10065)) {
 		return fmt.Errorf("%w: %w: %s: %w", driver.ErrNotSent, ErrNoRoute, cmd, err)
 	}
 	if err != nil {
