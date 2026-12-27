@@ -127,6 +127,16 @@ func (s subscription) frames(cameraID string) (*Frames, error) {
 // GenerationID は, この購読が扱う世代 ID を返す.
 func (f *Frames) GenerationID() string { return f.source.generation }
 
+// Done は, 購読している機体の世代が終了すると閉じる.
+func (f *Frames) Done() <-chan struct{} { return f.done }
+
+// RetryAtKeyframe は, 直前に読んだフレーム以降を, パラメータセットのあるキーフレームから読み直す.
+// 直前のフレームを渡せなかった時に, Next と同じ goroutine から呼ぶ.
+func (f *Frames) RetryAtKeyframe() {
+	f.next--
+	f.needKey = true
+}
+
 // Next は, 次のフレームを返す. 戻り値の Data は変更してはならない.
 func (f *Frames) Next(ctx context.Context) (*pb.VideoFrame, error) {
 	s := f.source
