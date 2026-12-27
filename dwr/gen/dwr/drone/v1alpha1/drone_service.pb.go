@@ -576,7 +576,10 @@ type Camera struct {
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// codec はフレームの形式である.
 	Codec VideoCodec `protobuf:"varint,2,opt,name=codec,proto3,enum=dwr.drone.v1alpha1.VideoCodec" json:"codec,omitempty"`
-	// frames_path は VideoFrame メッセージの HTTP フレームストリームのパスである.
+	// frames_path は VideoFrame メッセージの HTTP ストリームのパスであり, 各メッセージの前にビッグエンディアン 4 バイトの長さが付く.
+	// レスポンスヘッダ Dwr-Generation-Id が世代を示し, 世代が終了するとレスポンスも終了する.
+	// その後は再接続すること. 503 はドローンが世代を切り替え中であることを意味するため, しばらくしてから再試行すること. 404 はそのドローンまたはカメラが存在しないことを意味する.
+	// 処理中であっても読み取りを続け, 古いフレームはクライアント側で破棄すること: 未読のフレームはネットワークバッファに溜まり, 数秒遅れて届く.
 	FramesPath string `protobuf:"bytes,3,opt,name=frames_path,json=framesPath,proto3" json:"frames_path,omitempty"`
 	// whep_path はブラウザ向けの WHEP エンドポイントである.
 	WhepPath      string `protobuf:"bytes,4,opt,name=whep_path,json=whepPath,proto3" json:"whep_path,omitempty"`
@@ -645,7 +648,8 @@ func (x *Camera) GetWhepPath() string {
 // Endpoints はドローンのストリームのパスである. それぞれ "/" で始まり, dwr がマウントされているプレフィックスを含む.
 type Endpoints struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// telemetry_path は Telemetry の SSE ストリームである.
+	// telemetry_path は Telemetry の SSE ストリームのパスであり, イベントごとに Protobuf の JSON 形式のメッセージ 1 件が送られる.
+	// レスポンスヘッダ, 再接続, およびステータスコードは Camera.frames_path と同じである.
 	TelemetryPath string `protobuf:"bytes,1,opt,name=telemetry_path,json=telemetryPath,proto3" json:"telemetry_path,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

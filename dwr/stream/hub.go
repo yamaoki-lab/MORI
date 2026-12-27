@@ -21,6 +21,7 @@ type Hub struct {
 	mu      sync.Mutex
 	sources map[string]*source
 	done    chan struct{}
+	http    sync.WaitGroup
 }
 
 type source struct {
@@ -50,18 +51,18 @@ func (h *Hub) SinkFor(_ string, generationID string) driver.Sink {
 	return s
 }
 
-// Close は, すべての世代の購読を終了させる. 繰り返し呼んでもよい.
+// Close は, すべての世代の購読を終了させ, HTTP 配信の終了を待つ. 繰り返し呼んでもよい.
 func (h *Hub) Close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sources == nil {
-		return
+	if h.sources != nil {
+		close(h.done)
+		for _, s := range h.sources {
+			s.finish()
+		}
+		h.sources = nil
 	}
-	close(h.done)
-	for _, s := range h.sources {
-		s.finish()
-	}
-	h.sources = nil
+	h.mu.Unlock()
+	h.http.Wait()
 }
 
 func (s *source) EndGeneration() {

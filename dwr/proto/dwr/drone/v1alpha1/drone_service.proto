@@ -198,7 +198,10 @@ message Camera {
   string id = 1;
   // codec はフレームの形式である.
   VideoCodec codec = 2;
-  // frames_path は VideoFrame メッセージの HTTP フレームストリームのパスである.
+  // frames_path は VideoFrame メッセージの HTTP ストリームのパスであり, 各メッセージの前にビッグエンディアン 4 バイトの長さが付く.
+  // レスポンスヘッダ Dwr-Generation-Id が世代を示し, 世代が終了するとレスポンスも終了する.
+  // その後は再接続すること. 503 はドローンが世代を切り替え中であることを意味するため, しばらくしてから再試行すること. 404 はそのドローンまたはカメラが存在しないことを意味する.
+  // 処理中であっても読み取りを続け, 古いフレームはクライアント側で破棄すること: 未読のフレームはネットワークバッファに溜まり, 数秒遅れて届く.
   string frames_path = 3;
   // whep_path はブラウザ向けの WHEP エンドポイントである.
   string whep_path = 4;
@@ -206,7 +209,8 @@ message Camera {
 
 // Endpoints はドローンのストリームのパスである. それぞれ "/" で始まり, dwr がマウントされているプレフィックスを含む.
 message Endpoints {
-  // telemetry_path は Telemetry の SSE ストリームである.
+  // telemetry_path は Telemetry の SSE ストリームのパスであり, イベントごとに Protobuf の JSON 形式のメッセージ 1 件が送られる.
+  // レスポンスヘッダ, 再接続, およびステータスコードは Camera.frames_path と同じである.
   string telemetry_path = 1;
 }
 
