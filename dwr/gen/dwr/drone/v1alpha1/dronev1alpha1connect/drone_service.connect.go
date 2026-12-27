@@ -131,6 +131,8 @@ type DroneServiceClient interface {
 	AnswerLeaseRequest(context.Context, *connect.Request[v1alpha1.AnswerLeaseRequestRequest]) (*connect.Response[v1alpha1.AnswerLeaseRequestResponse], error)
 	// PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
 	// ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
+	// map_revision_id が空の場合は INVALID_ARGUMENT を返す.
+	// ドローンが GROUNDED ではなく, map_revision_id が現在のものと異なる場合は FAILED_PRECONDITION を返す.
 	PreloadMap(context.Context, *connect.Request[v1alpha1.PreloadMapRequest]) (*connect.Response[v1alpha1.PreloadMapResponse], error)
 	// GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
 	GetServiceInfo(context.Context, *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error)
@@ -418,6 +420,8 @@ type DroneServiceHandler interface {
 	AnswerLeaseRequest(context.Context, *connect.Request[v1alpha1.AnswerLeaseRequestRequest]) (*connect.Response[v1alpha1.AnswerLeaseRequestResponse], error)
 	// PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
 	// ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
+	// map_revision_id が空の場合は INVALID_ARGUMENT を返す.
+	// ドローンが GROUNDED ではなく, map_revision_id が現在のものと異なる場合は FAILED_PRECONDITION を返す.
 	PreloadMap(context.Context, *connect.Request[v1alpha1.PreloadMapRequest]) (*connect.Response[v1alpha1.PreloadMapResponse], error)
 	// GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
 	GetServiceInfo(context.Context, *connect.Request[v1alpha1.GetServiceInfoRequest]) (*connect.Response[v1alpha1.GetServiceInfoResponse], error)

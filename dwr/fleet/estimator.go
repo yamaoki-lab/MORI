@@ -19,6 +19,8 @@ var (
 	ErrInvalidReport = errors.New("fleet: 推定器のレポートが無効です")
 	// ErrOldGeneration はドローンの別の世代のフレームに関する推定器のレポートに対するエラーである.
 	ErrOldGeneration = errors.New("fleet: 推定器のレポートはドローンの現在の世代のものではありません")
+	// ErrInvalidMap は空のマップの revision に対するエラーである.
+	ErrInvalidMap = errors.New("fleet: マップの revision が空です")
 )
 
 // sourcePattern は source をトピックパスの 1 セグメントになれる文字に制限する.
@@ -111,6 +113,29 @@ func (f *Fleet) EstimatorSamples(id string) ([]EstimatorSample, error) {
 		out[i] = EstimatorSample{Report: proto.CloneOf(x.sample.Report), Received: x.sample.Received}
 	}
 	return out, nil
+}
+
+// PreloadMap はドローンの推定器に読み込むマップを伝える. 読み込み完了は待たない.
+// 推定器はマップの読み込み中に姿勢を持たないため, 別のマップを受け入れるのは地上にいるドローンだけである.
+func (f *Fleet) PreloadMap(id, mapRevisionID string) error {
+	if mapRevisionID == "" {
+		return ErrInvalidMap
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, err := f.lookup(id)
+	if err != nil {
+		return err
+	}
+	if e.state.MapRevisionId == mapRevisionID {
+		return nil
+	}
+	if e.state.FlightState != grounded {
+		return ErrFlight
+	}
+	e.state.MapRevisionId = mapRevisionID
+	f.changed(e)
+	return nil
 }
 
 // updateEstimators は Drone.estimators を再構築し, 変化があればウォッチャに伝える. fleet.mu を保持した状態で呼び出すこと.

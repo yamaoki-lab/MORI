@@ -231,3 +231,47 @@ func TestInvalidReports(t *testing.T) {
 		mustReport(t, conn, rounded)
 	})
 }
+
+func TestPreloadMap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(Options{})
+		defer f.Close()
+		a, _ := createVirtual(t, f, "")
+		events := watchOnly(t, f)
+		if err := f.PreloadMap(a.Id, ""); !errors.Is(err, ErrInvalidMap) {
+			t.Fatalf("空の revision が %v を返しました", err)
+		}
+		if err := f.PreloadMap("virtual-9", "map-1"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("未知のドローンが %v を返しました", err)
+		}
+		if err := f.PreloadMap(a.Id, "map-1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 {
+			t.Fatalf("ウォッチャが %d 件のイベントを受け取りましたが, 期待値は 1 です", len(events))
+		}
+		if got := (<-events).GetDrone().GetMapRevisionId(); got != "map-1" {
+			t.Fatalf("ウォッチャがマップ %q を受け取りました", got)
+		}
+		if err := f.PreloadMap(a.Id, "map-1"); err != nil || len(events) != 0 {
+			t.Fatalf("同じマップが %v を返し, %d 件のイベントを送りました", err, len(events))
+		}
+		cfg := virtualConfig()
+		cfg.GetVirtual().TelemetryInterval = durationpb.New(20 * time.Millisecond)
+		updated, err := f.UpdateDroneConfig(a.Id, cfg)
+		if err != nil || updated.MapRevisionId != "map-1" {
+			t.Fatalf("新しい設定が %v, %v を返しました", updated, err)
+		}
+		synctest.Wait()
+		launch(t, f, a.Id, allow)
+		if err := f.PreloadMap(a.Id, "map-2"); !errors.Is(err, ErrFlight) {
+			t.Fatalf("飛行中の別のマップが %v を返しました", err)
+		}
+		if err := f.PreloadMap(a.Id, "map-1"); err != nil {
+			t.Fatalf("飛行中の同じマップが %v を返しました", err)
+		}
+		if got := get(t, f, a.Id).MapRevisionId; got != "map-1" {
+			t.Fatalf("飛行中のマップは %q です", got)
+		}
+	})
+}

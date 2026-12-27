@@ -265,6 +265,7 @@ func (f *Fleet) UpdateDroneConfig(id string, cfg *pb.DroneConfig) (*pb.Drone, er
 		return nil, ErrClosed
 	}
 	replacement := f.newAircraft(id, e.state.DisplayName, e.sequence, d, normalized)
+	replacement.state.MapRevisionId = e.state.MapRevisionId
 	f.entries[id] = replacement
 	f.changed(replacement)
 	go replacement.run()
