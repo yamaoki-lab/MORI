@@ -61,7 +61,7 @@ func TestVirtualFlightSafety(t *testing.T) {
 			t.Fatalf("飛行中の再設定結果は %v でした", err)
 		}
 		pending := requestLease(t, f, t.Context(), id, true)
-		if err := f.OverrideRC(id, driver.RC{Forward: 1}); err != nil {
+		if err := f.OverrideRC(id, driver.RC{Z: 1}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.Land(id); err != nil {
@@ -73,7 +73,7 @@ func TestVirtualFlightSafety(t *testing.T) {
 		if r := leaseAnswer(t, pending); !errors.Is(r.err, ErrLease) {
 			t.Fatalf("着陸中のリース要求結果は %v でした", r)
 		}
-		if err := f.SendRC(id, l.LeaseId, driver.RC{Forward: 1}); !errors.Is(err, ErrLease) {
+		if err := f.SendRC(id, l.LeaseId, driver.RC{Z: 1}); !errors.Is(err, ErrLease) {
 			t.Fatalf("着陸中の RC の結果は %v でした", err)
 		}
 		time.Sleep(6 * time.Second)
@@ -82,7 +82,7 @@ func TestVirtualFlightSafety(t *testing.T) {
 			t.Fatal("テレメトリによる着陸確認ができませんでした")
 		}
 		l = launch(t, f, id, lock)
-		if err := f.OverrideRC(id, driver.RC{Up: 1}); err != nil {
+		if err := f.OverrideRC(id, driver.RC{Y: 1}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.Emergency(id); err != nil {
@@ -91,7 +91,7 @@ func TestVirtualFlightSafety(t *testing.T) {
 		if state := get(t, f, id); state.Lease != nil || state.OverrideActive || state.FlightState != stopped || d.State().MotorsOn {
 			t.Fatalf("緊急停止時の状態は %v でした", state)
 		}
-		if err := f.SendRC(id, l.LeaseId, driver.RC{Up: 1}); !errors.Is(err, ErrLease) {
+		if err := f.SendRC(id, l.LeaseId, driver.RC{Y: 1}); !errors.Is(err, ErrLease) {
 			t.Fatalf("緊急停止後に RC を送れました: %v", err)
 		}
 		time.Sleep(time.Second)
@@ -202,7 +202,7 @@ func TestOverrideExpiry(t *testing.T) {
 		synctest.Wait()
 		id := a.Id
 		l := launch(t, f, id, lock)
-		normal, override := driver.RC{Forward: 1}, driver.RC{Right: 1}
+		normal, override := driver.RC{Z: 1}, driver.RC{X: 1}
 		if err := f.SendRC(id, l.LeaseId, normal); err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +222,7 @@ func TestOverrideExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(400 * time.Millisecond)
-		normal = driver.RC{Forward: -1}
+		normal = driver.RC{Z: -1}
 		if err := f.SendRC(id, l.LeaseId, normal); err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +421,7 @@ func TestCloseSendsNeutralRC(t *testing.T) {
 		defer f.Close()
 		a, d := createLandContextDrone(t, f)
 		l := launch(t, f, a.Id, lock)
-		rc := driver.RC{Forward: 1}
+		rc := driver.RC{Z: 1}
 		if err := f.SendRC(a.Id, l.LeaseId, rc); err != nil {
 			t.Fatal(err)
 		}

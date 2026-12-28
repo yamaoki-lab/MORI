@@ -62,7 +62,7 @@ func TestFlight(t *testing.T) {
 	if err := d.Takeoff(t.Context()); err != nil || !s.Flying() {
 		t.Fatalf("Takeoff = %v, flying = %v", err, s.Flying())
 	}
-	if err := d.SendRC(driver.RC{Right: 0.1, Forward: -0.2, Up: 0.3, Yaw: -0.4}); err != nil {
+	if err := d.SendRC(driver.RC{X: -0.1, Y: 0.3, Z: -0.2, Yaw: 0.4}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait(t, "rc 10 -20 30 -40", 1)
@@ -81,11 +81,19 @@ func TestRCCommand(t *testing.T) {
 		want string
 	}{
 		{driver.RC{}, "rc 0 0 0 0"},
-		{driver.RC{Right: 1, Forward: -1, Up: 2, Yaw: -2}, "rc 100 -100 100 -100"},
-		{driver.RC{Right: 0.29, Forward: -0.29, Up: 0.006, Yaw: math.NaN()}, "rc 29 -29 1 0"},
+		{driver.RC{X: 0.25}, "rc -25 0 0 0"},
+		{driver.RC{X: -0.25}, "rc 25 0 0 0"},
+		{driver.RC{Y: 0.50}, "rc 0 0 50 0"},
+		{driver.RC{Y: -0.50}, "rc 0 0 -50 0"},
+		{driver.RC{Z: 0.75}, "rc 0 75 0 0"},
+		{driver.RC{Z: -0.75}, "rc 0 -75 0 0"},
+		{driver.RC{Yaw: 1}, "rc 0 0 0 -100"},
+		{driver.RC{Yaw: -1}, "rc 0 0 0 100"},
+		{driver.RC{X: -2, Y: 2, Z: -2, Yaw: 2}, "rc 100 -100 100 -100"},
+		{driver.RC{X: -0.29, Y: 0.006, Z: -0.29, Yaw: math.NaN()}, "rc 29 -29 1 0"},
 	} {
 		if got := rcCommand(tt.rc); got != tt.want {
-			t.Errorf("rcCommand(%+v) = %q, want %q", tt.rc, got, tt.want)
+			t.Errorf("RC %+v のコマンドは %q でした. 期待値は %q です", tt.rc, got, tt.want)
 		}
 	}
 }
@@ -427,7 +435,7 @@ func TestVideoPending(t *testing.T) {
 	if err := d.Takeoff(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SendRC(driver.RC{Forward: 0.5}); err != nil {
+	if err := d.SendRC(driver.RC{Z: 0.5}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Land(t.Context()); err != nil {

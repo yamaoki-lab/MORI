@@ -109,25 +109,22 @@ func (s LinkState) String() string {
 	}
 }
 
-// RC は, 操縦量. どの値も -1 から 1 までで, 0 は操作なし. ドライバが機体の単位へ換算する.
+// RC は, 標準の機体軸 (右手系, +X 左, +Y 上, +Z 前) で表した操縦量.
+// どの値も -1 から 1 までで, 0 は操作なし. ドライバが機体の単位へ換算する.
 type RC struct {
-	// Right は, 左右の移動. 右が正.
-	Right float64
-	// Forward は, 前後の移動. 前が正.
-	Forward float64
-	// Up は, 上下の移動. 上が正.
-	Up float64
-	// Yaw は, 向きの回転. 上から見て時計回りが正.
-	Yaw float64
+	X   float64 // 左右の移動. 左が正.
+	Y   float64 // 上下の移動. 上が正.
+	Z   float64 // 前後の移動. 前が正.
+	Yaw float64 // +Y まわりの回転. 上から見て反時計回り (左旋回) が正.
 }
 
 // Clamp は, 各値を -1 から 1 までに収めた RC を返す. NaN は 0 にする.
 func (rc RC) Clamp() RC {
 	return RC{
-		Right:   clamp(rc.Right),
-		Forward: clamp(rc.Forward),
-		Up:      clamp(rc.Up),
-		Yaw:     clamp(rc.Yaw),
+		X:   clamp(rc.X),
+		Y:   clamp(rc.Y),
+		Z:   clamp(rc.Z),
+		Yaw: clamp(rc.Yaw),
 	}
 }
 
