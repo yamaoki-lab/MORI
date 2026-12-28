@@ -11,7 +11,7 @@ option go_package = "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1;dron
 
 // DroneService は稼働中のドローンを見つけ, 追加と削除を行い, 単発コマンドを送信する: 離陸, 着陸, 緊急停止, およびリース.
 // ストリームはここには含まれない: フレーム, テレメトリ, および WHEP はプレーンな HTTP であり, RC 入力と姿勢推定の結果は WebSocket を通じてやり取りする.
-// テレメトリと WebSocket のパスは Drone.endpoints に, フレームと WHEP のパスは Drone.cameras にある.
+// テレメトリのパスは Drone.endpoints に, フレームおよび WHEP のパスは Drone.cameras にあり, GetServiceInfo が WebSocket のパスを返す.
 //
 // 実機でも仮想でも, すべてのドローンが同じ調停を通る.
 // 着陸と緊急停止は安全レーンである: リースの有無にかかわらず, どのクライアントも送信できる.
@@ -90,6 +90,11 @@ service DroneService {
   // PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
   // ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
   rpc PreloadMap(PreloadMapRequest) returns (PreloadMapResponse);
+
+  // GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
+  rpc GetServiceInfo(GetServiceInfoRequest) returns (GetServiceInfoResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // GetClock は同時に読み取った dwr の単調増加クロックと壁時計を返す.
   rpc GetClock(GetClockRequest) returns (GetClockResponse) {
@@ -199,8 +204,6 @@ message Camera {
 message Endpoints {
   // telemetry_path は Telemetry の SSE ストリームである.
   string telemetry_path = 1;
-  // control_path は RC 入力, 上書き, および姿勢推定の結果用の WebSocket である.
-  string control_path = 2;
 }
 
 // LocalFrame はドローンのローカル空間を表す.
@@ -512,6 +515,16 @@ message PreloadMapRequest {
 
 // PreloadMapResponse は PreloadMap のレスポンスである.
 message PreloadMapResponse {}
+
+// GetServiceInfoRequest は GetServiceInfo のリクエストである.
+message GetServiceInfoRequest {}
+
+// GetServiceInfoResponse は GetServiceInfo のレスポンスである.
+message GetServiceInfoResponse {
+  // websocket_path は ClientMessage と ServerMessage を運ぶ WebSocket のパスである.
+  // "/" で始まり, dwr がマウントされているプレフィックスを含む.
+  string websocket_path = 1;
+}
 
 // GetClockRequest は GetClock のリクエストである.
 message GetClockRequest {}
