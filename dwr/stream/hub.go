@@ -31,6 +31,7 @@ type source struct {
 	closed  bool
 	latest  *pb.Telemetry
 	updated signal
+	cameras map[string]*camera
 }
 
 // New は, 空の配信元一覧を作る.
@@ -76,10 +77,13 @@ func (s *source) finish() {
 	s.closed = true
 	s.latest = nil
 	s.updated.notify()
+	for _, camera := range s.cameras {
+		camera.updated.notify()
+	}
+	s.cameras = nil
 }
 
-func (s *source) VideoAccessUnit(string, driver.AccessUnit) {}
-func (s *source) Link(driver.LinkState)                     {}
+func (s *source) Link(driver.LinkState) {}
 
 type subscription struct {
 	source *source
