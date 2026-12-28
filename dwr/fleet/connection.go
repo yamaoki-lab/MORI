@@ -15,6 +15,11 @@ const reconnectDelay = 4096 * time.Millisecond
 // run は, 接続の開始と再接続を一箇所で行う. 受信の goroutine から Stop は呼ばない.
 func (e *aircraft) run() {
 	defer close(e.done)
+	defer func() {
+		if sink, ok := e.sink.(interface{ EndGeneration() }); ok {
+			sink.EndGeneration()
+		}
+	}()
 	defer e.operations.Wait()
 	defer func() { e.control.Stop() }()
 	leaseDone := make(chan struct{})
@@ -24,6 +29,7 @@ func (e *aircraft) run() {
 	if f.options.SinkFor != nil {
 		e.sink = f.options.SinkFor(e.state.Id, e.state.GenerationId)
 	}
+	close(e.sinkReady)
 	for e.ctx.Err() == nil {
 		f.mu.Lock()
 		e.restarting, e.sdkReady, e.linkUp, e.linkClosed = false, false, false, false

@@ -39,7 +39,8 @@ const (
 )
 
 // Options は, Fleet の設定. SinkFor は D1 で個々の機体のサンプルを受け渡すための任意の関数.
-// 返す Sink は driver.Sink の決まりに従う. Prefix はストリームのマウント先 (例: "/dwr").
+// 返す Sink は driver.Sink の決まりに従う. EndGeneration() を持つ場合は, 最後のドライバが停止した後に呼ぶ.
+// Prefix はストリームのマウント先 (例: "/dwr").
 type Options struct {
 	Prefix  string
 	SinkFor func(id, generationID string) driver.Sink
@@ -64,7 +65,7 @@ type aircraft struct {
 	control                               *control.Controller
 	ctx                                   context.Context
 	cancel                                context.CancelFunc
-	done, wake                            chan struct{}
+	done, wake, sinkReady                 chan struct{}
 	closing, sdkReady, linkUp, restarting bool
 	linkClosed                            bool
 	leaseWake                             chan struct{}
@@ -110,7 +111,7 @@ func (f *Fleet) newAircraft(id, name string, seq uint64, d driver.Driver, cfg *p
 		path := base + "/camera/" + c.ID
 		state.Cameras = append(state.Cameras, &pb.Camera{Id: c.ID, Codec: c.Codec, FramesPath: path + "/frames", WhepPath: path + "/whep"})
 	}
-	return &aircraft{fleet: f, state: state, sequence: seq, driver: d, control: control.New(d, nil), ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), leaseWake: make(chan struct{}, 1)}
+	return &aircraft{fleet: f, state: state, sequence: seq, driver: d, control: control.New(d, nil), ctx: ctx, cancel: cancel, done: make(chan struct{}), sinkReady: make(chan struct{}), wake: make(chan struct{}, 1), leaseWake: make(chan struct{}, 1)}
 }
 
 // CreateDrone は, 機体を追加して接続を開始する. 接続の完了は待たない.
@@ -172,6 +173,17 @@ func (f *Fleet) GetDrone(id string) (*pb.Drone, error) {
 		return nil, err
 	}
 	return e.snapshot(), nil
+}
+
+// StreamDrone は, 配信用の機体情報と, Sink の準備と世代の終了を通知するチャネルを返す.
+func (f *Fleet) StreamDrone(id string) (drone *pb.Drone, ready, done <-chan struct{}, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, err := f.lookup(id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return e.snapshot(), e.sinkReady, e.ctx.Done(), nil
 }
 
 func (f *Fleet) ordered() []*aircraft {
