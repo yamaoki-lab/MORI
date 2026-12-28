@@ -9,6 +9,7 @@ import (
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
+	"github.com/yamaoki-lab/MORI/dwr/monotime"
 )
 
 const (
@@ -43,6 +44,7 @@ type Controller struct {
 	active        bool // 離陸を試み, まだ地上にいると判断できない状態.
 	takeoffCancel context.CancelFunc
 	landing       *landing
+	lastLandAck   monotime.Time
 	lastLanding   *landing // 応答待ちをやめても, 機体に届いた着陸の結果は状態から判断できる.
 	emergencies   int
 	rc            driver.RC
@@ -68,9 +70,6 @@ func New(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool) *Control
 }
 
 func newController(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool, ttl, resend, land, emergency time.Duration) *Controller {
-	if isLanded == nil {
-		isLanded = NewLandedCheck()
-	}
 	c := &Controller{
 		driver: d, isLanded: isLanded, rcTTL: ttl, rcInterval: resend, landInterval: land, emergencyInterval: emergency,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
@@ -81,22 +80,32 @@ func newController(d driver.Driver, isLanded func(*dronev1alpha1.Telemetry) bool
 
 // Takeoff は, 離陸を 1 回送ってドライバの結果を返す. 応答が失われても飛行中として RC を送り続ける.
 func (c *Controller) Takeoff(ctx context.Context) error {
+	result, err := c.BeginTakeoff(ctx)
+	if err != nil {
+		return err
+	}
+	return <-result
+}
+
+// BeginTakeoff は, 離陸の開始を確定し, 応答待ちを別の goroutine で行う. 結果を受け取るまで待つ必要はない.
+func (c *Controller) BeginTakeoff(ctx context.Context) (<-chan error, error) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
-		return ErrStopped
+		return nil, ErrStopped
 	}
 	if c.active || c.takeoffCancel != nil || c.landing != nil || c.emergencies != 0 {
 		c.mu.Unlock()
-		return ErrBusy
+		return nil, ErrBusy
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	c.takeoffCancel = cancel
 	c.lastLanding = nil
+	c.lastLandAck = 0
 	c.active = true
 	c.rc = driver.RC{}
 	c.expires = time.Now().Add(c.rcTTL)
@@ -104,14 +113,17 @@ func (c *Controller) Takeoff(ctx context.Context) error {
 	c.notifyRC()
 	c.wg.Add(1)
 	c.mu.Unlock()
-	defer c.wg.Done()
-	defer cancel()
-
-	err := c.driver.Takeoff(ctx)
-	c.mu.Lock()
-	c.takeoffCancel = nil
-	c.mu.Unlock()
-	return err
+	result := make(chan error, 1)
+	go func() {
+		defer c.wg.Done()
+		defer cancel()
+		err := c.driver.Takeoff(ctx)
+		c.mu.Lock()
+		c.takeoffCancel = nil
+		c.mu.Unlock()
+		result <- err
+	}()
+	return result, nil
 }
 
 // SendRC は, 飛行中なら新しい操作をすぐ送る. 地上と着陸中は操作を受け流す.
@@ -138,12 +150,34 @@ func (c *Controller) SendRC(rc driver.RC) error {
 	return c.driver.SendRC(rc)
 }
 
+// SetRC は, 送信を待たず, 次に送る操作と期限を置き換える. validFor が 0 以下なら直ちに 0 を送る.
+// 地上や着陸中は操作を無視する. SendRC と同じ送信ループを使う.
+func (c *Controller) SetRC(rc driver.RC, validFor time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped || !c.active || c.landing != nil {
+		return
+	}
+	now := time.Now()
+	c.rc, c.expires, c.resend = rc, now.Add(validFor), now
+	c.notifyRC()
+}
+
 // Emergency は, 応答待ちに割り込み, 緊急停止をすぐ送り, 最初の送信の結果を返す. 残りはバックグラウンドで送る.
 func (c *Controller) Emergency() error {
+	result, err := c.BeginEmergency()
+	if err != nil {
+		return err
+	}
+	return <-result
+}
+
+// BeginEmergency は, 即座に RC と他の応答待ちを打ち切り, 緊急停止の送信を開始する.
+func (c *Controller) BeginEmergency() (<-chan error, error) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
-		return ErrStopped
+		return nil, ErrStopped
 	}
 	c.active = false
 	c.lastLanding = nil
@@ -158,9 +192,12 @@ func (c *Controller) Emergency() error {
 	c.emergencyWG.Add(1)
 	c.mu.Unlock()
 
-	err := c.driver.Emergency()
-	go c.repeatEmergency()
-	return err
+	result := make(chan error, 1)
+	go func() {
+		result <- c.driver.Emergency()
+		c.repeatEmergency()
+	}()
+	return result, nil
 }
 
 func (c *Controller) repeatEmergency() {
