@@ -179,6 +179,11 @@ func (c *Controller) Emergency() error {
 
 // BeginEmergency は, 即座に RC と他の応答待ちを打ち切り, 緊急停止の送信を開始する.
 func (c *Controller) BeginEmergency() (<-chan error, error) {
+	return c.BeginEmergencyReporting(nil)
+}
+
+// BeginEmergencyReporting は, BeginEmergency と同じ操作を行い, 送信が失敗するたびに report を呼ぶ.
+func (c *Controller) BeginEmergencyReporting(report func(error)) (<-chan error, error) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -199,23 +204,26 @@ func (c *Controller) BeginEmergency() (<-chan error, error) {
 
 	result := make(chan error, 1)
 	go func() {
-		result <- c.driver.Emergency()
-		c.repeatEmergency()
+		defer c.emergencyWG.Done()
+		defer func() {
+			c.mu.Lock()
+			c.emergencies--
+			c.mu.Unlock()
+		}()
+		send := func() error {
+			err := c.driver.Emergency()
+			if err != nil && report != nil {
+				report(err)
+			}
+			return err
+		}
+		result <- send()
+		for i := 1; i < emergencyCount; i++ {
+			time.Sleep(c.emergencyInterval)
+			send()
+		}
 	}()
 	return result, nil
-}
-
-func (c *Controller) repeatEmergency() {
-	defer c.emergencyWG.Done()
-	defer func() {
-		c.mu.Lock()
-		c.emergencies--
-		c.mu.Unlock()
-	}()
-	for i := 1; i < emergencyCount; i++ {
-		time.Sleep(c.emergencyInterval)
-		c.driver.Emergency()
-	}
 }
 
 // Stop は, 新しい命令を断り, 緊急停止の再送が終わってからドライバを止め, 全ての送信処理の終了を待つ.
