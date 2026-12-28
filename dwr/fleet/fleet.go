@@ -78,6 +78,7 @@ type aircraft struct {
 	takeoffFinished, airborneObserved     bool
 	stoppedCheck                          func(*pb.Telemetry) bool
 	operations                            sync.WaitGroup
+	estimators                            []estimator // source 順.
 	sink                                  driver.Sink // 接続 goroutine が初期化した後は変更しない.
 }
 
@@ -264,6 +265,7 @@ func (f *Fleet) UpdateDroneConfig(id string, cfg *pb.DroneConfig) (*pb.Drone, er
 		return nil, ErrClosed
 	}
 	replacement := f.newAircraft(id, e.state.DisplayName, e.sequence, d, normalized)
+	replacement.state.MapRevisionId = e.state.MapRevisionId
 	f.entries[id] = replacement
 	f.changed(replacement)
 	go replacement.run()

@@ -761,12 +761,14 @@ func (x *RcOverride) GetRc() *Rc {
 }
 
 // EstimatorReport は姿勢推定器の状態と, 存在する場合はその姿勢である.
-// 推定器は処理したフレームごとにこれを送り, フレームを処理していない間も状態が変わったときに送る.
+// 推定器は処理したフレームごとにこれを送る. フレームを処理していない間は,
+// 接続時, 状態が変わったとき, および Drone.generation_id が変わったときに送る.
 type EstimatorReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// drone_id はカメラを搭載しているドローンである.
 	DroneId string `protobuf:"bytes,1,opt,name=drone_id,json=droneId,proto3" json:"drone_id,omitempty"`
 	// source はドローン内で推定器を識別する.
+	// トピック名の一部になるため, 英字, 数字, ".", "_", および "-" を含められる.
 	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
 	// tracking_state は現在の状態である.
 	TrackingState TrackingState `protobuf:"varint,3,opt,name=tracking_state,json=trackingState,proto3,enum=dwr.drone.v1alpha1.TrackingState" json:"tracking_state,omitempty"`
@@ -783,7 +785,10 @@ type EstimatorReport struct {
 	// 推定器に有効な姿勢がない場合は未設定とする.
 	CameraPose *Pose `protobuf:"bytes,8,opt,name=camera_pose,json=cameraPose,proto3" json:"camera_pose,omitempty"`
 	// confidence は 0 から 1 の値である. 推定器が計算しない場合は未設定とする.
-	Confidence    *float64 `protobuf:"fixed64,9,opt,name=confidence,proto3,oneof" json:"confidence,omitempty"`
+	Confidence *float64 `protobuf:"fixed64,9,opt,name=confidence,proto3,oneof" json:"confidence,omitempty"`
+	// display_name は任意の言語による人間向けの推定器の名前である. 空の場合, クライアントは source を表示する.
+	// レポートは前のものを置き換えるため, すべてのレポートでこれを送ること.
+	DisplayName   string `protobuf:"bytes,10,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -879,6 +884,13 @@ func (x *EstimatorReport) GetConfidence() float64 {
 		return *x.Confidence
 	}
 	return 0
+}
+
+func (x *EstimatorReport) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
 }
 
 // Pose は +Y が上を向く右手系空間における位置と姿勢である.
@@ -1049,7 +1061,7 @@ const file_dwr_drone_v1alpha1_websocket_proto_rawDesc = "" +
 	"\n" +
 	"RcOverride\x12\x19\n" +
 	"\bdrone_id\x18\x01 \x01(\tR\adroneId\x12&\n" +
-	"\x02rc\x18\x02 \x01(\v2\x16.dwr.drone.v1alpha1.RcR\x02rc\"\x97\x03\n" +
+	"\x02rc\x18\x02 \x01(\v2\x16.dwr.drone.v1alpha1.RcR\x02rc\"\xba\x03\n" +
 	"\x0fEstimatorReport\x12\x19\n" +
 	"\bdrone_id\x18\x01 \x01(\tR\adroneId\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12H\n" +
@@ -1062,7 +1074,9 @@ const file_dwr_drone_v1alpha1_websocket_proto_rawDesc = "" +
 	"cameraPose\x12#\n" +
 	"\n" +
 	"confidence\x18\t \x01(\x01H\x01R\n" +
-	"confidence\x88\x01\x01B\f\n" +
+	"confidence\x88\x01\x01\x12!\n" +
+	"\fdisplay_name\x18\n" +
+	" \x01(\tR\vdisplayNameB\f\n" +
 	"\n" +
 	"_frame_seqB\r\n" +
 	"\v_confidence\"\x81\x01\n" +

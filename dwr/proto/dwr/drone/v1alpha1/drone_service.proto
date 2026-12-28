@@ -89,6 +89,8 @@ service DroneService {
 
   // PreloadMap は飛行前に読み込む地図をドローンの姿勢推定器に通知する.
   // ただちに返る. 各推定器は進捗を Drone.estimators で報告する.
+  // map_revision_id が空の場合は INVALID_ARGUMENT を返す.
+  // ドローンが GROUNDED ではなく, map_revision_id が現在のものと異なる場合は FAILED_PRECONDITION を返す.
   rpc PreloadMap(PreloadMapRequest) returns (PreloadMapResponse);
 
   // GetServiceInfo はドローンではなく, dwr 自体についてクライアントが知る必要がある情報を返す.
@@ -131,6 +133,8 @@ message Drone {
   // map_revision_id は最後の PreloadMap の地図リビジョンである. 最初の PreloadMap より前は空である.
   string map_revision_id = 13;
   // estimators はドローンに接続されている姿勢推定器の一覧である.
+  // generation_id が変わると空になり, 各推定器は新しい世代の最初のレポートで戻る.
+  // そのレポートにはフレームは不要である. dwr は離陸前に推定器を確認しないため, ドローンは推定器なしでも飛行できる.
   repeated Estimator estimators = 14;
   // last_command_failure は, 最後に失敗した離陸, 着陸, または緊急停止である. 成功した時は消えない.
   CommandFailure last_command_failure = 15;
@@ -256,6 +260,8 @@ message Estimator {
   TrackingState tracking_state = 2;
   // map_revision_id は推定器が読み込み済みと報告した地図である. 読み込む前は空である.
   string map_revision_id = 3;
+  // display_name は人間向けの名前である. 空の場合, クライアントは source を表示する.
+  string display_name = 4;
 }
 
 // TrackingState は姿勢推定器が報告する状態である.

@@ -106,11 +106,13 @@ message RcOverride {
 }
 
 // EstimatorReport は姿勢推定器の状態と, 存在する場合はその姿勢である.
-// 推定器は処理したフレームごとにこれを送り, フレームを処理していない間も状態が変わったときに送る.
+// 推定器は処理したフレームごとにこれを送る. フレームを処理していない間は,
+// 接続時, 状態が変わったとき, および Drone.generation_id が変わったときに送る.
 message EstimatorReport {
   // drone_id はカメラを搭載しているドローンである.
   string drone_id = 1;
   // source はドローン内で推定器を識別する.
+  // トピック名の一部になるため, 英字, 数字, ".", "_", および "-" を含められる.
   string source = 2;
   // tracking_state は現在の状態である.
   TrackingState tracking_state = 3;
@@ -128,6 +130,9 @@ message EstimatorReport {
   Pose camera_pose = 8;
   // confidence は 0 から 1 の値である. 推定器が計算しない場合は未設定とする.
   optional double confidence = 9;
+  // display_name は任意の言語による人間向けの推定器の名前である. 空の場合, クライアントは source を表示する.
+  // レポートは前のものを置き換えるため, すべてのレポートでこれを送ること.
+  string display_name = 10;
 }
 
 // Pose は +Y が上を向く右手系空間における位置と姿勢である.
