@@ -222,6 +222,7 @@ func (d *Driver) Takeoff(ctx context.Context) error {
 
 // Land は, driver.Driver を実装する. 機体は, 着陸し終えてから応答する.
 // 応答を待っている命令があれば, 割り込んですぐに送る. 届いたかどうかを確かめて送り直すことはしない. 繰り返し呼ぶと, そのたびに送る.
+// ctx が送信前に終わっていれば送らない. 終了処理では, 取り消された ctx とは別に送信の期限を設ける.
 // 割り込んだ命令の応答が遅れて届くと, 着陸の応答と区別できない.
 func (d *Driver) Land(ctx context.Context) error {
 	return d.request(ctx, "land", true)
@@ -230,7 +231,7 @@ func (d *Driver) Land(ctx context.Context) error {
 func (d *Driver) request(ctx context.Context, cmd string, urgent bool) error {
 	l := d.current()
 	if l == nil || !l.started() {
-		return ErrNotStarted
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrNotStarted)
 	}
 	return l.request(ctx, cmd, urgent)
 }

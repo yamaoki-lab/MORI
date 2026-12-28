@@ -152,6 +152,7 @@ func TestRCWithoutInput(t *testing.T) {
 		d := &fakeDriver{}
 		c := newTestController(d)
 		defer c.Stop()
+		synctest.Wait()
 		c.Takeoff(t.Context())
 		time.Sleep(testTTL - time.Millisecond)
 		checkCommands(t, d, "rc", 0)
@@ -167,17 +168,27 @@ func TestRCWithoutInput(t *testing.T) {
 func TestEmergency(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		releaseRC := make(chan struct{})
-		d := &fakeDriver{
-			takeoff:   func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-			sendRC:    func() error { <-releaseRC; return nil },
-			emergency: func() error { return errSend },
-		}
+		d := &fakeDriver{sendRC: func() error { <-releaseRC; return nil }}
 		c := newTestController(d)
 		defer c.Stop()
 		release := sync.OnceFunc(func() { close(releaseRC) })
 		defer release()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var command context.Context
+		d.takeoff = func(ctx context.Context) error {
+			command = ctx
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		d.emergency = func() error {
+			if command.Err() == nil {
+				t.Error("離陸の取り消し前に緊急停止を送りました")
+			}
+			return errSend
+		}
 		takeoff := make(chan error, 1)
-		go func() { takeoff <- c.Takeoff(t.Context()) }()
+		go func() { takeoff <- c.Takeoff(ctx) }()
 		checkCommands(t, d, "takeoff", 1)
 		go c.SendRC(driver.RC{Up: 1})
 		checkCommands(t, d, "rc", 1)
@@ -209,6 +220,10 @@ func TestEmergency(t *testing.T) {
 		time.Sleep(2 * testResend)
 		checkCommands(t, d, "rc", 1)
 		checkCommands(t, d, "emergency", 4)
+		d.takeoff = nil
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatalf("緊急停止の再送後の離陸の結果は %v でした", err)
+		}
 	})
 }
 
@@ -243,24 +258,179 @@ func TestStop(t *testing.T) {
 
 // TestStopWaits は, 送信ループが戻る前に Stop が戻らないことを確かめる.
 func TestStopWaits(t *testing.T) {
+	rc, releaseRC := make(chan struct{}), make(chan struct{})
+	takeoffCanceled, releaseTakeoff := make(chan struct{}), make(chan struct{})
+	driverStopped := make(chan struct{})
+	d := &fakeDriver{
+		sendRC: func() error { close(rc); <-releaseRC; return nil },
+		takeoff: func(ctx context.Context) error {
+			<-ctx.Done()
+			close(takeoffCanceled)
+			<-releaseTakeoff
+			return ctx.Err()
+		},
+		stop: func() error { close(driverStopped); return nil },
+	}
+	c := New(d, nil)
+	takeoff, err := c.BeginTakeoff(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go c.SendRC(driver.RC{Forward: 1})
+	<-rc
+	done := make(chan error, 1)
+	go func() { done <- c.Stop() }()
+	select {
+	case <-driverStopped:
+	case <-time.After(2 * time.Second):
+		t.Error("RC が滞っている時にドライバを停止しませんでした")
+	}
+	select {
+	case <-takeoffCanceled:
+	default:
+		t.Error("Stop が離陸の応答待ちを取り消していません")
+	}
+	select {
+	case <-done:
+		t.Fatal("送信中に Stop が戻りました")
+	default:
+	}
+	close(releaseRC)
+	select {
+	case <-done:
+		t.Fatal("離陸の応答待ちが終わる前に Stop が戻りました")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(releaseTakeoff)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-takeoff; !errors.Is(err, context.Canceled) {
+		t.Fatalf("離陸の結果は %v でした", err)
+	}
+	if len(d.commands("rc")) != 1 {
+		t.Fatal("猶予が切れた後に 0 の RC を送りました")
+	}
+}
+
+func TestTakeoffCancellationAndRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
-		d := &fakeDriver{sendRC: func() error { <-release; return nil }}
-		c := newTestController(d)
-		c.Takeoff(t.Context())
-		time.Sleep(testTTL)
-		checkCommands(t, d, "rc", 1)
-		done := make(chan error, 1)
-		go func() { done <- c.Stop() }()
-		checkCommands(t, d, "stop", 1)
-		select {
-		case <-done:
-			t.Error("送信中に Stop が戻りました")
-		default:
+		ctx, cancel := context.WithCancel(t.Context())
+		d := &fakeDriver{takeoff: func(ctx context.Context) error {
+			<-ctx.Done()
+			return errors.Join(driver.ErrNotSent, ctx.Err())
+		}}
+		c := New(d, nil)
+		defer c.Stop()
+		expired, expire := context.WithCancel(t.Context())
+		expire()
+		if err := c.Takeoff(expired); !errors.Is(err, context.Canceled) {
+			t.Fatalf("取り消し済みの命令の結果は %v でした", err)
 		}
-		close(release)
+		checkCommands(t, d, "takeoff", 0)
+		time.Sleep(512 * time.Millisecond)
+		checkCommands(t, d, "rc", 0)
+		takeoff := make(chan error, 1)
+		go func() { takeoff <- c.Takeoff(ctx) }()
+		checkCommands(t, d, "takeoff", 1)
+		cancel()
 		synctest.Wait()
-		c.Stop()
-		checkCommands(t, d, "rc", 1)
+		select {
+		case err := <-takeoff:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("離陸の取り消し結果は %v でした", err)
+			}
+		default:
+			t.Fatal("離陸が戻りませんでした")
+		}
+		time.Sleep(1024 * time.Millisecond)
+		checkCommands(t, d, "rc", 0)
+		d.takeoff = nil
+		if err := c.Takeoff(t.Context()); err != nil {
+			t.Fatalf("次の離陸の結果は %v でした", err)
+		}
+		if err := c.Takeoff(t.Context()); !errors.Is(err, ErrBusy) {
+			t.Fatalf("飛行中の離陸の結果は %v でした", err)
+		}
 	})
+}
+
+// Mutex を待つ goroutine があるため, このテストでは実時間を使う.
+func TestRCSerializationAndStop(t *testing.T) {
+	entered := make(chan struct{}, 4)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	d := &fakeDriver{sendRC: func() error {
+		entered <- struct{}{}
+		<-release
+		return nil
+	}}
+	c := New(d, nil)
+	defer c.Stop()
+	defer unblock()
+	if err := c.Takeoff(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- c.SendRC(driver.RC{Forward: 1}) }()
+	<-entered
+	go func() { second <- c.SendRC(driver.RC{Up: 1}) }()
+	select {
+	case <-entered:
+		t.Fatal("前の RC が戻る前に次の RC を送りました")
+	case <-time.After(20 * time.Millisecond):
+	}
+	unblock()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	last := d.sent[len(d.sent)-2:]
+	if last[0].command != "rc" || last[0].rc != (driver.RC{}) || last[1].command != "stop" {
+		t.Fatalf("終了時の最後の命令は %v でした", last)
+	}
+}
+
+func TestStopNeutralAfterInFlightRC(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{}, 2)
+	d := &fakeDriver{sendRC: func() error {
+		entered <- struct{}{}
+		<-release
+		return nil
+	}}
+	c := New(d, nil)
+	releaseRC := sync.OnceFunc(func() { close(release) })
+	defer c.Stop()
+	defer releaseRC()
+	if err := c.Takeoff(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	go c.SendRC(driver.RC{Forward: 1})
+	<-entered
+	done := make(chan error, 1)
+	go func() { done <- c.Stop() }()
+	select {
+	case <-done:
+		t.Fatal("前の RC が戻る前に Stop が戻りました")
+	case <-entered:
+		t.Fatal("前の RC が戻る前に 0 を送りました")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if len(d.commands("stop")) != 0 {
+		t.Fatal("先行する RC と 0 の送信が終わる前にドライバを停止しました")
+	}
+	releaseRC()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	last := d.sent[len(d.sent)-2:]
+	if last[0].command != "rc" || last[0].rc != (driver.RC{}) || last[1].command != "stop" {
+		t.Fatalf("終了時の最後の命令は %v でした", last)
+	}
 }

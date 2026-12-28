@@ -468,8 +468,60 @@ func TestNoRoute(t *testing.T) {
 	for _, cause := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, context.DeadlineExceeded} {
 		err := sendError("command", &net.OpError{Op: "write", Net: "udp", Err: cause})
 		want := cause == syscall.ENETUNREACH || cause == syscall.EHOSTUNREACH
-		if errors.Is(err, ErrNoRoute) != want || !errors.Is(err, cause) {
+		if errors.Is(err, ErrNoRoute) != want || errors.Is(err, driver.ErrNotSent) != want || !errors.Is(err, cause) {
 			t.Errorf("%v の分類結果は %v でした", cause, err)
 		}
+	}
+}
+
+func TestCancelBeforeSendUnderLinkLock(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := startDriver(t, s)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	l := d.current()
+	l.mu.Lock()
+	started := make(chan struct{})
+	wait := async(t, func() error {
+		close(started)
+		return d.Takeoff(ctx)
+	})
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+	l.mu.Unlock()
+	if err := wait(); !errors.Is(err, context.Canceled) || !errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("送信前に取り消した離陸の結果は %v でした", err)
+	}
+	if got := s.Received(); slices.Contains(got, "takeoff") {
+		t.Fatalf("取り消した離陸が届きました: %v", got)
+	}
+}
+
+func TestTakeoffSendStatus(t *testing.T) {
+	s := tellotest.NewServer(t)
+	d := New(testConfig(s))
+	if err := d.Takeoff(t.Context()); !errors.Is(err, ErrNotStarted) || !errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("未接続で離陸した結果は %v でした", err)
+	}
+	d = startDriver(t, s)
+	s.Script("takeoff", "error", "", "")
+	if err := d.Takeoff(t.Context()); err == nil || errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("機体が拒否した離陸の結果は %v でした", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	wait := async(t, func() error { return d.Takeoff(ctx) })
+	s.Wait(t, "takeoff", 2)
+	cancel()
+	if err := wait(); !errors.Is(err, context.Canceled) || errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("応答待ちを取り消した離陸の結果は %v でした", err)
+	}
+	wait = async(t, func() error { return d.Takeoff(t.Context()) })
+	s.Wait(t, "takeoff", 3)
+	if err := d.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(); !errors.Is(err, ErrNotStarted) || errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("応答待ちの間に通信を閉じた時, 離陸の結果は %v でした", err)
 	}
 }

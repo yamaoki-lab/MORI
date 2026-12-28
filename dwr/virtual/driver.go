@@ -3,6 +3,7 @@ package virtual
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -180,12 +181,12 @@ func (d *Driver) command(ctx context.Context, phase Phase, send func() error) er
 	d.mu.Lock()
 	if !d.running() {
 		d.mu.Unlock()
-		return ErrNotStarted
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, ErrNotStarted)
 	}
 	d.advance()
 	if err := ctx.Err(); err != nil {
 		d.mu.Unlock()
-		return err
+		return fmt.Errorf("%w: %w", driver.ErrNotSent, err)
 	}
 	p := d.pending
 	if phase != Landing || p == nil || p.phase != Landing {
