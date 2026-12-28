@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/yamaoki-lab/MORI/dwr/control"
 	"github.com/yamaoki-lab/MORI/dwr/driver"
 	pb "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/telemetry"
@@ -15,7 +16,7 @@ const reconnectDelay = 4096 * time.Millisecond
 func (e *aircraft) run() {
 	defer close(e.done)
 	defer e.operations.Wait()
-	defer e.control.Stop()
+	defer func() { e.control.Stop() }()
 	leaseDone := make(chan struct{})
 	go func() { defer close(leaseDone); e.runLease() }()
 	defer func() { <-leaseDone }()
@@ -25,7 +26,7 @@ func (e *aircraft) run() {
 	}
 	for e.ctx.Err() == nil {
 		f.mu.Lock()
-		e.restarting, e.sdkReady, e.linkUp = false, false, false
+		e.restarting, e.sdkReady, e.linkUp, e.linkClosed = false, false, false, false
 		e.reconnectAt = time.Now().Add(reconnectDelay)
 		e.setConnection(connecting)
 		f.mu.Unlock()
@@ -33,8 +34,8 @@ func (e *aircraft) run() {
 		err := e.driver.Start(ctx, e)
 		cancel()
 		f.mu.Lock()
-		e.sdkReady = err == nil
-		if err != nil {
+		e.sdkReady = err == nil && !e.linkClosed
+		if err != nil && !e.linkClosed {
 			e.linkUp = false
 			e.reconnectAt = time.Now().Add(reconnectDelay)
 			e.setConnection(lost)
@@ -50,7 +51,15 @@ func (e *aircraft) run() {
 		if !e.waitReconnect() {
 			return
 		}
-		e.driver.Stop()
+		if e.linkClosed {
+			// 古い通信への再送が新しい通信に届かないよう, 送信ループも作り直す.
+			e.control.Stop()
+			f.mu.Lock()
+			e.control = control.New(e.driver, nil)
+			f.mu.Unlock()
+		} else {
+			e.driver.Stop()
+		}
 	}
 }
 
@@ -109,7 +118,7 @@ func (e *aircraft) setConnection(state pb.ConnectionState) {
 func (e *aircraft) Link(state driver.LinkState) {
 	f := e.fleet
 	f.mu.Lock()
-	if !e.closing && !e.restarting {
+	if !e.closing && !e.restarting && !e.linkClosed {
 		switch state {
 		case driver.LinkUp:
 			e.linkUp = true
@@ -123,6 +132,16 @@ func (e *aircraft) Link(state driver.LinkState) {
 			}
 			e.setConnection(lost)
 			e.linkFailed()
+		case driver.LinkClosed:
+			e.linkClosed, e.linkUp, e.sdkReady = true, false, false
+			if e.state.ConnectionState != lost {
+				e.reconnectAt = time.Now().Add(reconnectDelay)
+			}
+			e.flightEpoch++
+			e.control.LinkClosed()
+			e.revoke(time.Now(), ErrLease)
+			e.state.ConnectionState = lost
+			e.setGrounded()
 		}
 	}
 	f.mu.Unlock()

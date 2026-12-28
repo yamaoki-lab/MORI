@@ -377,3 +377,46 @@ func TestConfiguredReceivers(t *testing.T) {
 		t.Fatal("指定した映像ポートからフレームが届きませんでした")
 	}
 }
+
+func TestLinkClosedAfterContinuousLoss(t *testing.T) {
+	const timeout, closeAfter = 60 * time.Millisecond, 160 * time.Millisecond
+	s, got := tellotest.NewServer(t), newSink()
+	d := New(testConfig(s))
+	if d.linkCloseTimeout != 16384*time.Millisecond {
+		t.Fatalf("リンク終了までの既定の猶予は %v でした", d.linkCloseTimeout)
+	}
+	d.linkTimeout, d.linkCloseTimeout = timeout, closeAfter
+	defer d.Stop()
+	if err := d.Start(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	s.SendState(t, stateAddr(d), "h:0;")
+	got.wantLink(t, driver.LinkUp)
+	got.wantState(t, "h:0;")
+	got.wantLink(t, driver.LinkLost)
+	// 途絶が解消したら, 前回の LinkLost からの時間は持ち越さない.
+	time.Sleep(closeAfter / 2)
+	sent := time.Now()
+	s.SendState(t, stateAddr(d), "h:1;")
+	got.wantLink(t, driver.LinkUp)
+	got.wantState(t, "h:1;")
+	got.wantLink(t, driver.LinkLost)
+	got.wantLink(t, driver.LinkClosed)
+	if elapsed := time.Since(sent); elapsed < timeout+closeAfter {
+		t.Fatalf("最後の状態から %v でリンクが終了しました", elapsed)
+	}
+	if err := d.SendRC(driver.RC{}); !errors.Is(err, driver.ErrNotSent) {
+		t.Fatalf("終わったリンクへの RC の結果は %v でした", err)
+	}
+	s.SendState(t, stateAddr(d), "h:2;")
+	got.wantNothing(t)
+	if err := d.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	s.SendState(t, stateAddr(d), "h:3;")
+	got.wantLink(t, driver.LinkUp)
+	got.wantState(t, "h:3;")
+}
