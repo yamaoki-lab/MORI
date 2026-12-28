@@ -47,6 +47,10 @@ func TestVirtualFlightSafety(t *testing.T) {
 		id := a.Id
 		watch, done := f.WatchDrones()
 		defer done()
+		initial := (<-watch).GetSnapshot().GetDrones()
+		if len(initial) != 1 || initial[0].FlightState != grounded {
+			t.Fatalf("最初の一覧は %v でした", initial)
+		}
 		l := launch(t, f, id, ask)
 		if err := f.DeleteDrone(id); !errors.Is(err, ErrFlight) {
 			t.Fatalf("飛行中の削除結果は %v でした", err)

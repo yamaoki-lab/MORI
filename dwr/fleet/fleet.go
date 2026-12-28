@@ -194,6 +194,11 @@ func (f *Fleet) ordered() []*aircraft {
 func (f *Fleet) ListDrones() []*pb.Drone {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.droneSnapshots()
+}
+
+// droneSnapshots は, fleet.mu を保持したまま機体の公開状態を作成順にコピーする.
+func (f *Fleet) droneSnapshots() []*pb.Drone {
 	var out []*pb.Drone
 	for _, e := range f.ordered() {
 		out = append(out, e.snapshot())
@@ -287,19 +292,18 @@ func (f *Fleet) Close() {
 	clear(f.entries)
 }
 
-// WatchDrones は, 初期一覧とその後の変更を受け取る. 読み手が滞留したらチャネルを閉じるので再度監視する.
+// WatchDrones は, 初期一覧を 1 件の snapshot として送り, その後は変更を送る. 読み手が滞留したらチャネルを閉じるので再度監視する.
 // 呼び出し側は, 監視を終える時に返された関数を呼ぶ.
 func (f *Fleet) WatchDrones() (<-chan *pb.WatchDronesResponse, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ch := make(chan *pb.WatchDronesResponse, len(f.entries)+256)
+	ch := make(chan *pb.WatchDronesResponse, 1+256)
 	if f.closed {
 		close(ch)
 		return ch, func() {}
 	}
-	for _, e := range f.ordered() {
-		ch <- droneEvent(e.snapshot())
-	}
+	snapshot := &pb.DroneSnapshot{Drones: f.droneSnapshots()}
+	ch <- &pb.WatchDronesResponse{Event: &pb.WatchDronesResponse_Snapshot{Snapshot: snapshot}}
 	f.watchers[ch] = struct{}{}
 	return ch, func() {
 		f.mu.Lock()
