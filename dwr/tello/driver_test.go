@@ -473,11 +473,20 @@ func TestFailedStartLinkLost(t *testing.T) {
 }
 
 func TestNoRoute(t *testing.T) {
-	for _, cause := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, context.DeadlineExceeded} {
-		err := sendError("command", &net.OpError{Op: "write", Net: "udp", Err: cause})
-		want := cause == syscall.ENETUNREACH || cause == syscall.EHOSTUNREACH
-		if errors.Is(err, ErrNoRoute) != want || errors.Is(err, driver.ErrNotSent) != want || !errors.Is(err, cause) {
-			t.Errorf("%v の分類結果は %v でした", cause, err)
+	for _, tt := range []struct {
+		cause error
+		route bool
+	}{
+		{syscall.ENETUNREACH, true},
+		{syscall.EHOSTUNREACH, true},
+		{syscall.Errno(10051), true},
+		{syscall.Errno(10065), true},
+		{syscall.EACCES, false},
+		{context.DeadlineExceeded, false},
+	} {
+		err := sendError("command", &net.OpError{Op: "write", Net: "udp", Err: tt.cause})
+		if errors.Is(err, ErrNoRoute) != tt.route || errors.Is(err, driver.ErrNotSent) != tt.route || !errors.Is(err, tt.cause) {
+			t.Errorf("%v の分類結果は %v でした", tt.cause, err)
 		}
 	}
 }
