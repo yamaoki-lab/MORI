@@ -16,6 +16,9 @@ func (c *Controller) notifyRC() {
 
 // nextRC は, 次の期限切れと再送のうち早い方を返す. mu をロックした状態で呼ぶ.
 func (c *Controller) nextRC() time.Time {
+	if c.groundNeutral {
+		return time.Now()
+	}
 	if !c.active {
 		return time.Time{}
 	}
@@ -56,6 +59,12 @@ func (c *Controller) sendDueRC() {
 	c.rcMu.Lock()
 	defer c.rcMu.Unlock()
 	c.mu.Lock()
+	if c.groundNeutral {
+		c.groundNeutral = false
+		c.mu.Unlock()
+		c.sendGroundNeutral()
+		return
+	}
 	next := c.nextRC()
 	now := time.Now()
 	if next.IsZero() || now.Before(next) {
@@ -70,11 +79,27 @@ func (c *Controller) sendDueRC() {
 	c.resend = now.Add(c.rcInterval)
 	c.mu.Unlock()
 	// UDP の送信などが失敗しても, 次の再送まで続ける.
-	c.driver.SendRC(rc)
+	c.writeRC(rc)
+}
+
+// writeRC は, rcMu を保持して呼ぶ. 送信に失敗しても, 最後に送れた操作は上書きしない.
+func (c *Controller) writeRC(rc driver.RC) error {
+	err := c.driver.SendRC(rc)
+	if err == nil {
+		c.lastRC = rc
+	}
+	return err
+}
+
+// sendGroundNeutral は, rcMu を保持して呼ぶ. 最後に送れた操作が 0 でなければ 0 の送信を 1 回試みる.
+func (c *Controller) sendGroundNeutral() {
+	if c.lastRC != (driver.RC{}) {
+		c.writeRC(driver.RC{})
+	}
 }
 
 // stopWithNeutralRC は, 送信中の RC が戻ってから 0 を送る. Stop で新しい RC は既に禁止されている.
-func (c *Controller) stopWithNeutralRC() error {
+func (c *Controller) stopWithNeutralRC(active bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), stopRCGrace)
 	defer cancel()
 	done := make(chan struct{})
@@ -82,8 +107,13 @@ func (c *Controller) stopWithNeutralRC() error {
 		defer close(done)
 		c.rcMu.Lock()
 		defer c.rcMu.Unlock()
-		if ctx.Err() == nil {
-			c.driver.SendRC(driver.RC{})
+		if ctx.Err() != nil {
+			return
+		}
+		if active {
+			c.writeRC(driver.RC{})
+		} else {
+			c.sendGroundNeutral()
 		}
 	}()
 	select {

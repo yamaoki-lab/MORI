@@ -21,6 +21,10 @@ type landing struct {
 
 // Land は, すぐに着陸を送る. テレメトリで着陸を確認するまで, または ctx の終了, 緊急停止, Stop まで送り直す.
 // その間は新たな RC を受け流し, 飛行中であれば 0 の RC を送る.
+// 着陸中または緊急停止の再送中は ErrBusy を返す. 複数の着陸要求をまとめる処理は fleet が行う.
+// ドライバが未接続などのエラーを返しても再送する. 着陸を確認できず, ctx にも期限がなければ,
+// 取り消し, 緊急停止, または Stop を受けるまで戻らない.
+// 着陸を確認できずに終了した場合は, 終了の原因に最後のドライバのエラーも含める. 単なる応答待ちの期限切れは含めない.
 func (c *Controller) Land(ctx context.Context) error {
 	result, err := c.BeginLand(ctx)
 	if err != nil {
@@ -78,9 +82,6 @@ func (c *Controller) BeginLandReporting(ctx context.Context, report func(error))
 		c.mu.Lock()
 		c.landing = nil
 		if errors.Is(err, errLanded) {
-			c.lastLanding = nil
-			c.active = false
-			c.notifyRC()
 			err = nil
 		}
 		c.mu.Unlock()
@@ -90,6 +91,7 @@ func (c *Controller) BeginLandReporting(ctx context.Context, report func(error))
 }
 
 func (c *Controller) retryLand(ctx context.Context, report func(error)) error {
+	var lastErr error
 	for ctx.Err() == nil {
 		// 1 回の応答待ちは再送間隔を期限にし, 着陸全体を取り消す ctx とは分ける.
 		next := time.Now().Add(c.landInterval)
@@ -100,8 +102,11 @@ func (c *Controller) retryLand(ctx context.Context, report func(error)) error {
 			c.mu.Lock()
 			c.lastLandAck = monotime.Now()
 			c.mu.Unlock()
-		} else if ctx.Err() == nil && report != nil && (errors.Is(err, driver.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded)) {
-			report(err)
+		} else if ctx.Err() == nil && (errors.Is(err, driver.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded)) {
+			lastErr = err
+			if report != nil {
+				report(err)
+			}
 		}
 		// すぐにエラーが返っても, 次の送信は前の送信から所定の間隔を空ける.
 		timer := time.NewTimer(time.Until(next))
@@ -111,7 +116,11 @@ func (c *Controller) retryLand(ctx context.Context, report func(error)) error {
 		case <-timer.C:
 		}
 	}
-	return context.Cause(ctx)
+	cause := context.Cause(ctx)
+	if lastErr != nil {
+		return errors.Join(cause, lastErr)
+	}
+	return cause
 }
 
 // ObserveTelemetry は, 着陸を命じた後に受け取った変換済みの状態 t を着陸の判断に使う.
@@ -124,6 +133,9 @@ func (c *Controller) ObserveTelemetry(t *dronev1alpha1.Telemetry) {
 		return
 	}
 	c.lastLanding = nil
+	if c.active {
+		c.groundNeutral = true
+	}
 	c.active = false
 	c.notifyRC()
 	l.cancel(errLanded)
