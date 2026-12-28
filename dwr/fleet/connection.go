@@ -14,6 +14,7 @@ const reconnectDelay = 4096 * time.Millisecond
 // run は, 接続の開始と再接続を一箇所で行う. 受信の goroutine から Stop は呼ばない.
 func (e *aircraft) run() {
 	defer close(e.done)
+	defer e.operations.Wait()
 	defer e.control.Stop()
 	leaseDone := make(chan struct{})
 	go func() { defer close(leaseDone); e.runLease() }()
@@ -37,6 +38,9 @@ func (e *aircraft) run() {
 			e.linkUp = false
 			e.reconnectAt = time.Now().Add(reconnectDelay)
 			e.setConnection(lost)
+			if !e.closing {
+				e.linkFailed()
+			}
 		} else if e.linkUp {
 			e.setConnection(connected)
 		} else if e.state.ConnectionState == connecting {
@@ -55,7 +59,7 @@ func (e *aircraft) waitReconnect() bool {
 	for {
 		f.mu.Lock()
 		next := e.reconnectAt
-		if e.state.ConnectionState == connected || e.state.FlightState != grounded {
+		if e.state.ConnectionState == connected || e.possibleFlight {
 			next = time.Time{}
 		}
 		if !next.IsZero() && !time.Now().Before(next) && !e.closing {
@@ -118,6 +122,7 @@ func (e *aircraft) Link(state driver.LinkState) {
 				e.reconnectAt = time.Now().Add(reconnectDelay)
 			}
 			e.setConnection(lost)
+			e.linkFailed()
 		}
 	}
 	f.mu.Unlock()
@@ -128,7 +133,7 @@ func (e *aircraft) Link(state driver.LinkState) {
 
 func (e *aircraft) Telemetry(raw *pb.RawTelemetry) {
 	if t, err := telemetry.Convert(raw); err == nil {
-		e.control.ObserveTelemetry(t)
+		e.observeTelemetry(t)
 	}
 	if e.sink != nil {
 		e.sink.Telemetry(raw)
