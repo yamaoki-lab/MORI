@@ -96,7 +96,7 @@ func (x *RawTelemetry) GetPayload() []byte {
 }
 
 // Telemetry は, 機体の 1 回分の物理的な状態を, 統一した項目と SI の単位 (メートル, 秒) で表したもの. 温度だけは摂氏.
-// RawTelemetry から変換して作る. 機体が報告しない値は持たず, 他の項目から計算して埋めることもしない (メッセージは未設定, 数値は optional で未設定).
+// RawTelemetry から変換して作る. 機体が報告しない値は原則として未設定にする (メッセージは未設定, 数値は optional で未設定).
 //
 // 軸は, どちらも右手系とする.
 // 機体軸は, +X が左, +Y が上, +Z が前.
@@ -108,6 +108,7 @@ type Telemetry struct {
 	// attitude は, 機体の姿勢. 機体軸で表したベクトルを, 機体ローカル空間の軸へ回す回転.
 	Attitude *Quaternion `protobuf:"bytes,2,opt,name=attitude,proto3" json:"attitude,omitempty"`
 	// velocity_body は, 機体軸で表した速度 (m/s).
+	// Tello では velocity_local と attitude から計算し, 姿勢の変換で仮定した回転順序の影響を受ける.
 	VelocityBody *Vector3 `protobuf:"bytes,3,opt,name=velocity_body,json=velocityBody,proto3" json:"velocity_body,omitempty"`
 	// velocity_local は, 機体ローカル空間の軸で表した速度 (m/s). 空間は attitude と同じ.
 	VelocityLocal *Vector3 `protobuf:"bytes,4,opt,name=velocity_local,json=velocityLocal,proto3" json:"velocity_local,omitempty"`
