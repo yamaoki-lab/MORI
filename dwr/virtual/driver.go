@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yamaoki-lab/MORI/dwr/driver"
+	dronev1alpha1 "github.com/yamaoki-lab/MORI/dwr/gen/dwr/drone/v1alpha1"
 	"github.com/yamaoki-lab/MORI/dwr/monotime"
 )
 
@@ -15,8 +16,9 @@ type Config struct {
 	// Model は, 運動モデル. nil なら DefaultParameters の SimpleModel を使う.
 	// New に渡したモデルはドライバが専有する.
 	Model Model
-	// TelemetryInterval はテレメトリの送出間隔. 0 なら 100 ms.
+	// TelemetryInterval と VideoInterval は送出間隔. 0 ならそれぞれ 100 ms と 40 ms.
 	TelemetryInterval time.Duration
+	VideoInterval     time.Duration
 }
 
 var (
@@ -31,8 +33,9 @@ var (
 // Driver は, 1 台の仮想機を実時間で進める. メソッドは並行して呼べる.
 // Stop から再度 Start するまで運動の時刻は進まない.
 type Driver struct {
-	cfg   Config
-	model Model
+	cfg    Config
+	model  Model
+	frames []driver.AccessUnit
 
 	mu               sync.Mutex
 	session          *session
@@ -57,11 +60,14 @@ var _ driver.Driver = (*Driver)(nil)
 
 // New は, まだ稼働していない仮想機を作る.
 func New(cfg Config) (*Driver, error) {
-	if cfg.TelemetryInterval < 0 {
+	if cfg.TelemetryInterval < 0 || cfg.VideoInterval < 0 {
 		return nil, errors.New("virtual: 送出間隔が正しくありません")
 	}
 	if cfg.TelemetryInterval == 0 {
 		cfg.TelemetryInterval = 100 * time.Millisecond
+	}
+	if cfg.VideoInterval == 0 {
+		cfg.VideoInterval = 40 * time.Millisecond
 	}
 	if cfg.Model == nil {
 		m, err := NewSimpleModel(DefaultParameters())
@@ -70,12 +76,16 @@ func New(cfg Config) (*Driver, error) {
 		}
 		cfg.Model = m
 	}
-	return &Driver{cfg: cfg, model: cfg.Model, updatedMono: monotime.Now()}, nil
+	frames, err := loadFrames()
+	if err != nil {
+		return nil, err
+	}
+	return &Driver{cfg: cfg, model: cfg.Model, frames: frames, updatedMono: monotime.Now()}, nil
 }
 
 // Cameras は, driver.Driver を実装する.
 func (d *Driver) Cameras() []driver.Camera {
-	return nil
+	return []driver.Camera{{ID: cameraID, Codec: dronev1alpha1.VideoCodec_VIDEO_CODEC_H264}}
 }
 
 // Start は, driver.Driver を実装する. LinkUp を通知してから戻る.
@@ -261,11 +271,14 @@ func (d *Driver) run(s *session, sink driver.Sink) {
 	defer close(s.done)
 	tel := time.NewTicker(d.cfg.TelemetryInterval)
 	defer tel.Stop()
+	video := time.NewTicker(d.cfg.VideoInterval)
+	defer video.Stop()
 	up := true
 	if sink != nil {
 		sink.Link(driver.LinkUp)
 	}
 	close(s.ready)
+	frame := 0
 	for {
 		select {
 		case <-s.stop:
@@ -292,6 +305,11 @@ func (d *Driver) run(s *session, sink driver.Sink) {
 			}
 			if enabled {
 				sendTelemetry(sink, state, at)
+			}
+		case <-video.C:
+			if sink != nil {
+				sendFrame(sink, d.frames[frame])
+				frame = (frame + 1) % len(d.frames)
 			}
 		}
 	}
